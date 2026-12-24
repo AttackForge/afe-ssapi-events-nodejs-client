@@ -233,6 +233,7 @@ test('stores FROM as an ISO 8601 time when an event arrives', OPTIONS, async (t)
 
 test('stores where the replay started once storing it succeeds', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, {
+    events: 'vulnerability-created',
     integration: `throw new Error('Integration failed');`
   });
   const { socket } = await acceptSubscription(server, signal);
@@ -252,7 +253,7 @@ test('stores where the replay started once storing it succeeds', OPTIONS, async 
   sendEvent(newSocket, event);
   await reconnected;
 
-  assert.equal(fs.readFileSync(file, 'utf8'), storedPositions(FROM, FROM));
+  assert.equal(fs.readFileSync(file, 'utf8'), `${FROM} vulnerability-created`);
 });
 
 test('replays from the timestamp as received when notification() changes it', OPTIONS, async (t) => {
@@ -630,6 +631,38 @@ test('replays each event type from its own position', OPTIONS, async (t) => {
   );
 });
 
+/* The server sends the replay of the first request first, and the event that fails can depend on one of another type */
+test('asks last for the event type that failed', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    events: 'vulnerability-updated, vulnerability-created',
+    stored: '2026-01-02T00:00:00.000Z vulnerability-updated\n2026-01-03T00:00:00.000Z vulnerability-created',
+    integration: `
+      if (method === 'vulnerability-updated' && !globalThis.created) {
+        throw new Error('The vulnerability does not exist');
+      }
+      globalThis.created = true;
+      console.log('handled:', method);
+    `
+  });
+  const created = { timestamp: '2026-01-04T00:00:00.000Z' };
+  const updated = { timestamp: '2026-01-04T00:00:01.000Z' };
+
+  /* Replays the events in the order of the requests */
+  async function replay({ socket, subscriptions }: Awaited<ReturnType<typeof acceptSubscription>>) {
+    for (const { events } of await waitForSubscriptions(socket, subscriptions, 2, signal)) {
+      sendEvent(socket, events[0] === 'vulnerability-created' ? created : updated, events[0]);
+    }
+  }
+
+  const connection = await acceptSubscription(server, signal);
+  const reconnected = acceptSubscription(server, signal);
+  await replay(connection);
+  await replay(await reconnected);
+  const output = await waitForOutput('handled: vulnerability-updated');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created', 'vulnerability-updated']);
+});
+
 test('subscribes again at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     resubscribeInterval: 1000,
@@ -960,7 +993,7 @@ function copyClient(directory: string, integration: string, maxHandledEvents = 1
 }
 
 /* Waits for a client to connect and subscribe, and confirms this and every later subscription. */
-/* The subscription is the first one, which has vulnerability-created. All are in subscriptions. */
+/* The subscription is the first one that has vulnerability-created. All are in subscriptions. */
 async function acceptSubscription(server: WebSocketServer, signal: AbortSignal) {
   const [socket, request] = await once(server, 'connection', { signal }) as [WebSocket, IncomingMessage];
   const subscriptions: any[] = [];
@@ -974,9 +1007,13 @@ async function acceptSubscription(server: WebSocketServer, signal: AbortSignal) 
     }
   });
 
-  await waitForSubscriptions(socket, subscriptions, 1, signal);
+  const hasCreated = ({ params }: any) => params.events.includes('vulnerability-created');
 
-  return { socket, request, subscription: subscriptions[0], subscriptions };
+  while (!subscriptions.some(hasCreated)) {
+    await once(socket, 'message', { signal });
+  }
+
+  return { socket, request, subscription: subscriptions.find(hasCreated), subscriptions };
 }
 
 /* Waits until the client has sent the number of subscriptions, and returns their params */
@@ -1009,9 +1046,10 @@ function overlapBefore(timestamp: string) {
   return new Date(Date.parse(timestamp) - 600000).toISOString();
 }
 
-/* The position of vulnerability-created, which is first in the file */
+/* The position of vulnerability-created */
 function storedTimestamp(directory: string) {
-  return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').split(/\s/)[0];
+  const stored = fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8');
+  return stored.match(/^(\S+) vulnerability-created$/m)?.[1];
 }
 
 /* What the client stores before it has handled an event */

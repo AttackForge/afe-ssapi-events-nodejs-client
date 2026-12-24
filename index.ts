@@ -231,6 +231,10 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         console.error(`error handling event - reconnecting in ${retryDelay() / 1000} s to replay it`);
         console.error(err);
 
+        /* Last in the next subscribe, because this event can depend on one of another type */
+        replays.delete(method);
+        replays.set(method, replay);
+
         this.eventFailedAt = performance.now();
         this.terminate();
         return;
@@ -415,15 +419,21 @@ async function subscribe(this: Client, exitOnFailure: boolean) {
   /* One request for each replay position, with every event type that has it. The server accepts a request */
   /* when the user has access to any event type, even one that is not in it, and leaves the types without */
   /* access out of the result. So losing access to one type does not make its request fail. */
-  const typesByPosition = new Map<string, Set<string>>();
+  const typesByPosition = new Map<string, string[]>();
+  const wanted = eventTypes();
 
-  for (const type of eventTypes()) {
-    const { from } = replays.get(type)!;
-    typesByPosition.set(from, (typesByPosition.get(from) ?? new Set()).add(type));
+  /* In the order of replays, with each position at the place of the last type that has it. The server */
+  /* sends the replay of the first request first, so that of the type that failed last comes at the end. */
+  for (const [type, { from }] of replays) {
+    if (wanted.includes(type)) {
+      const types = [...typesByPosition.get(from) ?? [], type];
+      typesByPosition.delete(from);
+      typesByPosition.set(from, types);
+    }
   }
 
   for (const [from, types] of typesByPosition) {
-    sendSubscription.call(this, [...types], from, exitOnFailure);
+    sendSubscription.call(this, types, from, exitOnFailure);
   }
 
   this.resubscribeTimeout = setTimeout(async () => {
