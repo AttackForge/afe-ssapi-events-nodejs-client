@@ -247,7 +247,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
 }
 
 function newReplay(from: string): Replay {
-  return { from, handledEvents: new Map() };
+  /* The server accepts a space before the time, but the stored lines are split on spaces */
+  return { from: from.replace(' ', 'T'), handledEvents: new Map() };
 }
 
 function rememberEvent({ from, handledEvents }: Replay, hash: string, time: number) {
@@ -281,11 +282,12 @@ async function loadReplays() {
   try {
     const lines = (await fs.readFile('.replay_timestamp', 'utf8')).trim().split('\n').map(x => x.trim());
 
-    if (lines[0].includes(' ')) {
-      loadStoredReplays(lines);
-    }
-    else if (!Number.isNaN(Date.parse(lines[0]))) {
+    /* Checked first, because a timestamp can contain a space. One followed by an event type is not a date. */
+    if (!Number.isNaN(Date.parse(lines[0]))) {
       loadSharedReplay(lines);
+    }
+    else {
+      loadStoredReplays(lines);
     }
 
     if (replays.size > 0) {

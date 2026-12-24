@@ -738,6 +738,32 @@ test('receives an event that is published late after a reconnect and after a res
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['later', 'last']);
 });
 
+/* The server accepts a space between the date and the time */
+test('loads a stored position from a FROM that contains a space', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00Z' });
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* The client stores the positions before it reconnects */
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  socket.close();
+  await reconnected;
+
+  const stored = fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8');
+  const second = await start(t, { stored, from: undefined });
+  const restarted = await acceptSubscription(second.server, second.signal);
+  const [, updated] = await waitForSubscriptions(restarted.socket, restarted.subscriptions, 2, second.signal);
+
+  assert.deepEqual(updated, { events: ['vulnerability-updated'], from: '2026-01-01T00:00:00Z' });
+});
+
+test('loads a stored timestamp that all event types share and that contains a space', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { stored: '2026-01-02 00:00:00Z' });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  assert.equal(subscription.params.from, '2026-01-02T00:00:00Z');
+});
+
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
 async function start(t: TestContext, options: {
