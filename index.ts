@@ -249,7 +249,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       /* Never ends up further back, because the events before the position can be forgotten. Only where the first */
       /* replay starts can move back: it is later than new events when the clock of the client is ahead. */
       const earliest = replay.handledEvents.size > 0 ? position : Date.parse(replay.from);
-      const newPosition = Math.max(earliest, time - REPLAY_OVERLAP);
+      /* Not past the present time, or one event with a wrong time would lose the later ones. */
+      const newPosition = Math.max(earliest, Math.min(time, Date.now()) - REPLAY_OVERLAP);
 
       if (newPosition !== Date.parse(replay.from)) {
         replay.from = new Date(newPosition).toISOString();
