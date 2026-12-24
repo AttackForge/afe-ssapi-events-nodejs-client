@@ -76,14 +76,15 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   access it does not match and is handled again. That is deliberate: matching on the timestamp and record
   ID instead could drop one of two changes to a record in the same millisecond. If `notification()`
   throws, the client drops the connection and reconnects, so the event is replayed until it succeeds.
-- **Stored position:** `.replay_timestamp` in the working directory holds a line with the replay
-  position and name of each event type, then one with the time, hash and event type of each remembered
-  event later than its position, so that a restarted client skips those too. It is read only when the
-  client starts. A file with only a timestamp, or with a timestamp and then lines of a time and a hash,
-  as earlier versions wrote, is valid and applies to every event type. The file is overwritten in place,
-  never emptied first, so a failed write keeps the positions it holds. An event type with no stored
-  position is replayed from `FROM` or else ten minutes before the first subscribe, which is stored when the
-  first event arrives.
+- **Stored position:** `.replay_timestamp` in the working directory holds a line with the replay position
+  and name of each event type, then one with the time, hash and event type of each remembered event later
+  than its position, so that a restarted client skips those too. It is read only when the client starts.
+  A file with only a timestamp, or with a timestamp and then lines of a time and a hash, as earlier
+  versions wrote, is valid and applies to every event type. A position later than the present time is
+  limited to it, unless the file has a remembered event of the type: the clock of the client is then
+  behind. The file is overwritten in place, never emptied first, so a failed write keeps the positions it
+  holds. An event type with no stored position is replayed from `FROM` or else ten minutes before the
+  first subscribe, which is stored when the first event arrives.
 
 ## Conventions
 
