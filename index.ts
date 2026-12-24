@@ -439,6 +439,8 @@ async function subscribe(this: Client) {
 
   /* In the order of replays, with each position at the place of the last type that has it. The server */
   /* sends the replay of the first request first, so that of the type that failed last comes at the end. */
+  /* It sends the events of one request in the order of their timestamps, so an event comes after the one it */
+  /* depends on, unless its record changed while the server was still building the first event. */
   for (const [type, { from }] of replays) {
     if (wanted.includes(type)) {
       const types = [...typesByPosition.get(from) ?? [], type];
