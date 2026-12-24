@@ -223,9 +223,15 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     const position = Date.parse(replay.from);
 
     if (time <= position) {
-      /* The first event shows that the replay started too late, so others before it can still arrive */
-      const margin = replay.handledEvents.size > 0 ? 1 : REPLAY_OVERLAP;
-      replay.from = new Date(time - margin).toISOString();
+      let from = time - 1;
+
+      /* The first event shows that the replay started too late, so others before it can still arrive. Those */
+      /* from before FROM are not wanted. */
+      if (replay.handledEvents.size === 0) {
+        from = Math.min(from, Math.max(time - REPLAY_OVERLAP, Date.parse(process.env.FROM || '') || 0));
+      }
+
+      replay.from = new Date(from).toISOString();
       replaysStored = false;
     }
 
