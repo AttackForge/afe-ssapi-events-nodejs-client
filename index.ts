@@ -60,7 +60,7 @@ const MAX_HANDLED_EVENTS = 1000;
 /* The client stops reading while this many events wait to be handled, or a long replay could use up the memory */
 const MAX_WAITING_EVENTS = 1000;
 
-/* How long the client goes without a heartbeat, which the server sends every 30 seconds, before it connects again */
+/* How long the client goes without a heartbeat, which the server sends every 25 seconds, before it connects again */
 const HEARTBEAT_TIMEOUT = 31000;
 
 /* How long connecting can take before the client tries again */
@@ -76,7 +76,8 @@ const TEMPORARY_ERRORS = [-32603, -32000, -32001];
 /* Connections in a row that failed, or ended before every subscribe request had an answer */
 let failedConnections = 0;
 
-/* How long to wait after a 401, which the server also answers when it could not read the API key */
+/* How long to wait after a 401. The server refused the API key, but can accept it again, for example once its */
+/* owner is active again. Older servers also answer 401 when they could not read the key. */
 const UNAUTHORIZED_DELAY = 300000;
 
 /* Reconnecting restores event types that the server stopped sending while access to them was lost. Subscribing */
