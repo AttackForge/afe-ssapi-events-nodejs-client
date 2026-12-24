@@ -909,6 +909,24 @@ test('does not load a stored timestamp that is later than the present time', OPT
   assert.ok(Date.parse(subscription.params.from) <= Date.now());
 });
 
+/* The clock of the client can be behind while it starts. Events before the position would be handled again. */
+test('keeps a stored position that is later than the present time when an event was handled', OPTIONS, async (t) => {
+  const position = new Date(Date.now() + 3600000).toISOString();
+  const handled = new Date(Date.now() + 4200000).toISOString();
+  const { server, signal } = await start(t, {
+    stored: `${storedPositions(position, position)}\n${handled} hash vulnerability-created`
+  });
+  const { socket, subscriptions } = await acceptSubscription(server, signal);
+  const [created, updated] = (await waitForSubscriptions(socket, subscriptions, 2, signal))
+    .sort((a, b) => a.events[0].localeCompare(b.events[0]));
+
+  assert.deepEqual(created, { events: ['vulnerability-created'], from: position });
+
+  /* No event of this type shows that the position is right, so the clock was ahead when it was stored */
+  assert.deepEqual(updated.events, ['vulnerability-updated']);
+  assert.ok(Date.parse(updated.from) <= Date.now());
+});
+
 test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);

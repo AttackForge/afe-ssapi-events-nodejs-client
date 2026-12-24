@@ -397,10 +397,18 @@ function loadStoredReplays(lines: string[]) {
     const [time, type] = [fields[0], fields[fields.length - 1]];
 
     if (fields.length === 2 && !Number.isNaN(Date.parse(time))) {
-      replays.set(type, newReplay(time));
+      replays.set(type, { from: new Date(time).toISOString(), handledEvents: new Map() });
     }
     else if (fields.length === 3) {
       replays.get(type)?.handledEvents.set(fields[1], Date.parse(time));
+    }
+  }
+
+  /* A position that comes from a handled event is right, even when it is past the present time: the clock of */
+  /* the client is then behind. Moved back, events already handled would be handled again. */
+  for (const [type, { from, handledEvents }] of replays) {
+    if (handledEvents.size === 0) {
+      replays.set(type, newReplay(from));
     }
   }
 }
