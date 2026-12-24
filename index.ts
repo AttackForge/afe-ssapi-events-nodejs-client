@@ -314,10 +314,14 @@ async function loadReplays() {
   const missing = eventTypes().filter(type => !replays.has(type));
 
   if (missing.length > 0) {
-    /* The server refuses a FROM that is not a valid time with a time zone, and the client then exits */
     const start = process.env.FROM || new Date().toISOString();
 
     if (process.env.FROM) {
+      if (Number.isNaN(Date.parse(start))) {
+        console.error('Environment variable FROM is not a valid ISO 8601 timestamp:', start);
+        process.exit(1);
+      }
+
       console.log('Loaded replay timestamp from environment:', start);
     }
 

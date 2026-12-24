@@ -799,6 +799,17 @@ test('exits when EVENTS has no event types', OPTIONS, async (t) => {
   assert.equal(signal.reason.message, 'The client exited with code 1');
 });
 
+/* The server accepts this offset, but the client cannot compare the time with those of events */
+test('exits when FROM cannot be read', { timeout: 5000 }, async (t) => {
+  const { signal } = await start(t, { from: '2026-01-01T00:00:00+10' });
+
+  if (!signal.aborted) {
+    await once(signal, 'abort');
+  }
+
+  assert.equal(signal.reason.message, 'The client exited with code 1');
+});
+
 test('handles an event with an invalid timestamp without moving the replay position', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     integration: `console.log('handled:', params.name);`
