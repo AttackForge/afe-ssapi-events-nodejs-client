@@ -113,8 +113,76 @@ test('keeps running when the connection drops while subscribing', OPTIONS, async
   assert.equal((await reply).id, 'heartbeat-1');
 });
 
+test('saves the timestamp of an event only once it is handled', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t, {
+    integration: `
+      if (params.slow) {
+        console.log('slow event started');
+        await new Promise(resolve => setTimeout(resolve, 60000));
+      }
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z', slow: true });
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.003Z' });
+  await waitForOutput('slow event started');
+
+  /* A heartbeat is answered while an event is being handled */
+  const reply = nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+  assert.equal((await reply).id, 'heartbeat-1');
+
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+});
+
+test('reconnects and replays an event that notification() failed to handle', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      if (params.fail) {
+        throw new Error('Integration failed');
+      }
+      console.log('handled:', params.timestamp);
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const handled = '2026-01-02T00:00:00.001Z';
+  const failed = '2026-01-02T00:00:00.002Z';
+  const later = '2026-01-02T00:00:00.003Z';
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: handled });
+  sendEvent(socket, { timestamp: failed, fail: true });
+  sendEvent(socket, { timestamp: later });
+  const { socket: newSocket, subscription } = await reconnected;
+
+  assert.equal(subscription.params.from, handled);
+
+  sendEvent(newSocket, { timestamp: failed });
+  sendEvent(newSocket, { timestamp: later });
+  const output = await waitForOutput(`handled: ${later}`);
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), [handled, failed, later]);
+});
+
+test('replays from the first start when no event has been handled', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { from: undefined });
+  const { socket, subscription } = await acceptSubscription(server, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.terminate();
+
+  assert.equal((await reconnected).subscription.params.from, subscription.params.from);
+});
+
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
-async function start(t: TestContext) {
+/* The client is index.ts, or a copy with the given integration code in notification(). */
+async function start(t: TestContext, options: { integration?: string, from?: string } = {}) {
+  const { integration, from } = { from: FROM, ...options };
+
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
 
@@ -123,7 +191,11 @@ async function start(t: TestContext) {
   https.listen(0, 'localhost');
   await once(https, 'listening');
 
-  const client = spawn(process.execPath, [path.join(import.meta.dirname, 'index.ts')], {
+  const script = integration === undefined
+    ? path.join(import.meta.dirname, 'index.ts')
+    : copyClient(directory, integration);
+
+  const client = spawn(process.execPath, [script], {
     cwd: directory,
     /* Not the environment of the shell, which can hold credentials for an integration */
     env: {
@@ -132,7 +204,7 @@ async function start(t: TestContext) {
       PORT: String((https.address() as AddressInfo).port),
       EVENTS: 'vulnerability-created, vulnerability-updated',
       X_SSAPI_KEY: API_KEY,
-      FROM
+      FROM: from
     },
     stdio: ['ignore', 'pipe', 'inherit']
   });
@@ -170,9 +242,24 @@ async function start(t: TestContext) {
     while (!output.includes(text)) {
       await once(client.stdout, 'data', { signal });
     }
+
+    return output;
   }
 
   return { server, signal, directory, waitForOutput };
+}
+
+/* Writes a copy of index.ts to the directory, with the given code in place of the integration code */
+function copyClient(directory: string, integration: string) {
+  const source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
+  const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
+  assert.match(source, notification);
+
+  const script = path.join(directory, 'index.mts');
+  fs.writeFileSync(script, source.replace(notification, (_, start, end) => start + integration + end));
+  fs.symlinkSync(path.join(import.meta.dirname, 'node_modules'), path.join(directory, 'node_modules'));
+
+  return script;
 }
 
 /* Waits for a client to connect and subscribe, and confirms the subscription */
