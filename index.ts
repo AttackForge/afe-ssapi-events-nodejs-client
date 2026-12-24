@@ -20,7 +20,7 @@ type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
   reconnectTimeout?: NodeJS.Timeout;
-  eventFailedAt?: number;
+  retryAt?: number;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -51,9 +51,9 @@ const MAX_HANDLED_EVENTS = 1000;
 /* again on the same connection would not end a replay under way, whose events would then arrive twice. */
 const RECONNECT_INTERVAL = 3600000;
 
-/* Failures of the event that failed last. Each one doubles the wait before the event is replayed. */
-let failures = 0;
-let failedEvent: string | undefined;
+/* Failures of each event since it last succeeded, by its hash. Each one doubles the wait before the event */
+/* is replayed. Counted for each, because events of two types that both fail take turns. */
+const failures = new Map<string, number>();
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 60000;
 
@@ -127,8 +127,8 @@ async function connect() {
       await eventQueue;
       clearTimeout(waiting);
 
-      if (ws.eventFailedAt !== undefined) {
-        await sleep(Math.max(ws.eventFailedAt + retryDelay() - performance.now(), 0));
+      if (ws.retryAt !== undefined) {
+        await sleep(Math.max(ws.retryAt - performance.now(), 0));
       }
 
       connect();
@@ -189,10 +189,6 @@ async function connect() {
   });
 }
 
-function retryDelay() {
-  return Math.min(RECONNECT_DELAY * 2 ** (failures - 1), MAX_RECONNECT_DELAY);
-}
-
 function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
     /* Read first, because the integration code can change params */
@@ -221,7 +217,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     /* An earlier event failed, so this one is replayed after it */
-    if (this.eventFailedAt !== undefined) {
+    if (this.retryAt !== undefined) {
       return;
     }
 
@@ -229,18 +225,20 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     if (Number.isNaN(time) || !replay.handledEvents.has(hash)) {
       try {
         await notification.call(this, method, params);
+        failures.delete(hash);
       }
       catch (err) {
-        failures = hash === failedEvent ? failures + 1 : 1;
-        failedEvent = hash;
-        console.error(`error handling event - reconnecting in ${retryDelay() / 1000} s to replay it`);
+        const count = (failures.get(hash) ?? 0) + 1;
+        const delay = Math.min(RECONNECT_DELAY * 2 ** (count - 1), MAX_RECONNECT_DELAY);
+        failures.set(hash, count);
+        console.error(`error handling event - reconnecting in ${delay / 1000} s to replay it`);
         console.error(err);
 
         /* Last in the next subscribe, because this event can depend on one of another type */
         replays.delete(method);
         replays.set(method, replay);
 
-        this.eventFailedAt = performance.now();
+        this.retryAt = performance.now() + delay;
         this.terminate();
         return;
       }
