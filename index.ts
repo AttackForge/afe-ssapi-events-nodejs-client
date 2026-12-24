@@ -334,7 +334,8 @@ async function loadReplays() {
   }
 
   if (missing.length > 0) {
-    const start = process.env.FROM || new Date().toISOString();
+    /* Earlier than now, because the clock of the client can be ahead of the server's */
+    const start = process.env.FROM || new Date(Date.now() - REPLAY_OVERLAP).toISOString();
 
     if (process.env.FROM) {
       if (Number.isNaN(Date.parse(start))) {

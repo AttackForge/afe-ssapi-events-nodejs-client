@@ -190,6 +190,16 @@ test('waits for an event that is still being handled before reconnecting', OPTIO
   assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
 });
 
+/* The clock of the client can be ahead of the server's */
+test('starts ten minutes early without FROM', OPTIONS, async (t) => {
+  const started = Date.now();
+  const { server, signal } = await start(t, { from: undefined });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  const from = Date.parse(subscription.params.from);
+  assert.ok(from >= started - 600000 && from <= Date.now() - 600000);
+});
+
 test('replays from the first start when no event has been handled', OPTIONS, async (t) => {
   const { server, signal } = await start(t, { from: undefined });
   const { socket, subscription } = await acceptSubscription(server, signal);
