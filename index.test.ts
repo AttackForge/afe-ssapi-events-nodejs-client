@@ -492,6 +492,81 @@ test('handles no event before every subscription is answered', OPTIONS, async (t
   assert.equal(socket.readyState, socket.OPEN);
 });
 
+/* Handles no event until the test creates the file */
+const WAIT_FOR_RELEASE = `
+  while (!await fs.access('release').then(() => true, () => false)) {
+    await sleep(20);
+  }
+  console.log('handled:', params.name);
+`;
+
+test('stops reading while too many events wait, then handles all of them in order', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t, {
+    maxWaitingEvents: 3,
+    integration: WAIT_FOR_RELEASE
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const names = ['1', '2', '3', '4', '5', '6'];
+  names.forEach(name => sendEvent(socket, { timestamp: `2026-01-02T00:00:0${name}.000Z`, name }));
+  await waitUntilPaused(socket, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:07.000Z', name: 'last' });
+
+  fs.writeFileSync(path.join(directory, 'release'), '');
+  const output = await waitForOutput('handled: last');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), [...names, 'last']);
+  assert.equal(socket.readyState, socket.OPEN);
+});
+
+test('reads the answer to a subscription that comes after too many events', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    maxWaitingEvents: 3,
+    integration: `console.log('handled:', params.name);`
+  });
+  const [socket] = await once(server, 'connection', { signal });
+  const { id, params } = await nextMessage(socket, signal);
+
+  const names = ['1', '2', '3', '4', '5', '6'];
+  names.forEach(name => sendEvent(socket, { timestamp: `2026-01-02T00:00:0${name}.000Z`, name }));
+
+  /* The client answers only once it has read the events */
+  const answer = nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+  await answer;
+
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: params.events, id }));
+  const output = await waitForOutput('handled: 6');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), names);
+});
+
+test('receives the events it did not read when it reads no heartbeat in time', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t, {
+    maxWaitingEvents: 3,
+    heartbeatTimeout: 2000,
+    integration: WAIT_FOR_RELEASE
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const events = ['1', '2', '3', '4', '5', '6', '7'].map(name => ({
+    timestamp: `2026-01-02T00:00:0${name}.000Z`,
+    name
+  }));
+  events.slice(0, -1).forEach(event => sendEvent(socket, event));
+  await waitUntilPaused(socket, signal);
+  sendEvent(socket, events.at(-1)!);
+  await waitForOutput('Too many events are waiting');
+
+  const reconnected = acceptSubscription(server, signal);
+  fs.writeFileSync(path.join(directory, 'release'), '');
+  const { socket: newSocket, subscription } = await reconnected;
+  replayEvents(newSocket, events, subscription.params.from);
+  const output = await waitForOutput('handled: 7');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), events.map(({ name }) => name));
+});
+
 /* The connection stays open, so nothing else would show that there is no subscription */
 test('subscribes again on the same connection when it is refused, waiting longer each time', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t);
@@ -1225,6 +1300,8 @@ async function start(t: TestContext, options: {
   connectTimeout?: number,
   subscribeTimeout?: number,
   unauthorizedDelay?: number,
+  maxWaitingEvents?: number,
+  heartbeatTimeout?: number,
   events?: string
 } = {}) {
   const { integration, from, stored, diskFull, events, ...constants } = {
@@ -1313,7 +1390,9 @@ function copyClient(directory: string, integration: string, {
   reconnectInterval = 3600000,
   connectTimeout = 30000,
   subscribeTimeout = 30000,
-  unauthorizedDelay = 300000
+  unauthorizedDelay = 300000,
+  maxWaitingEvents = 1000,
+  heartbeatTimeout = 31000
 }) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
@@ -1328,6 +1407,8 @@ function copyClient(directory: string, integration: string, {
   setConstant('CONNECT_TIMEOUT', connectTimeout);
   setConstant('SUBSCRIBE_TIMEOUT', subscribeTimeout);
   setConstant('UNAUTHORIZED_DELAY', unauthorizedDelay);
+  setConstant('MAX_WAITING_EVENTS', maxWaitingEvents);
+  setConstant('HEARTBEAT_TIMEOUT', heartbeatTimeout);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
@@ -1388,6 +1469,22 @@ async function waitForSubscriptions(socket: WebSocket, subscriptions: any[], cou
 async function nextMessage(socket: WebSocket, signal: AbortSignal) {
   const [data] = await once(socket, 'message', { signal });
   return JSON.parse(data.toString());
+}
+
+/* Sends heartbeats until the client leaves one without an answer, because it no longer reads */
+async function waitUntilPaused(socket: WebSocket, signal: AbortSignal) {
+  let answered = true;
+
+  while (answered) {
+    const answer = nextMessage(socket, AbortSignal.any([signal, AbortSignal.timeout(700)]));
+    socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat' }));
+    answered = await answer.then(() => true, () => false);
+    signal.throwIfAborted();
+
+    if (answered) {
+      await setTimeout(100);
+    }
+  }
 }
 
 function sendEvent(socket: WebSocket, params: object, method = 'vulnerability-created') {

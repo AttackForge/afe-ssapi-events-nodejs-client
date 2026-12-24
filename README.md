@@ -200,6 +200,8 @@ events of each type later than its position, and skips those it remembers handli
   * **"Waiting for notification() to finish before reconnecting":** the connection dropped, or was closed for
   the hourly reconnect, while your code was still handling an event. The client reconnects when your code
   finishes.
+  * **"Too many events are waiting":** events arrive faster than your code handles them. The client handles the
+  1000 that wait, then reconnects and receives the rest.
 
 ## License
 
