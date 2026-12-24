@@ -296,6 +296,38 @@ test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), stored);
 });
 
+test('replays failed and waiting events that are not later than the last handled one', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      if (params.fail) {
+        throw new Error('Integration failed');
+      }
+      console.log('handled:', params.name);
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const handled = { timestamp: '2026-01-02T00:00:00.005Z', name: 'handled' };
+  const failed = { timestamp: '2026-01-02T00:00:00.005Z', name: 'failed' };
+  const waiting = { timestamp: '2026-01-02T00:00:00.003Z', name: 'waiting' };
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, handled);
+  sendEvent(socket, { ...failed, fail: true });
+  sendEvent(socket, waiting);
+  const { socket: newSocket, subscription } = await reconnected;
+
+  /* The server replays only events later than from */
+  assert.equal(subscription.params.from, '2026-01-02T00:00:00.002Z');
+
+  sendEvent(newSocket, waiting);
+  sendEvent(newSocket, handled);
+  sendEvent(newSocket, failed);
+  const output = await waitForOutput('handled: failed');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['handled', 'waiting', 'failed']);
+});
+
 /* The first replay position is the time of the client, whose clock can be ahead of the server's */
 test('replays a failed event that is earlier than the first start', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, {

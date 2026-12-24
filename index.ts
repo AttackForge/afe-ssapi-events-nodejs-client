@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import WebSocket from 'ws';
 
@@ -29,6 +29,10 @@ let replayTimestamp: string | undefined;
 
 /* Whether .replay_timestamp holds replayTimestamp */
 let replayTimestampStored = false;
+
+/* Hashes of the last events handled, because a replay can include events that were already handled */
+const handledEvents = new Set<string>();
+const MAX_HANDLED_EVENTS = 1000;
 
 async function notification(method: string, params: EventParams) {
   console.log('method:', method);
@@ -149,13 +153,9 @@ async function connect() {
 
 function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
-    /* An earlier event failed, so this one is replayed after it */
-    if (this.eventFailed) {
-      return;
-    }
-
     /* Read first, because the integration code can change params */
     const timestamp = params?.timestamp;
+    const hash = createHash('sha256').update(JSON.stringify([method, params])).digest('base64');
 
     /* The server replays only events later than the replay position, so move it to before this one */
     if (replayTimestamp !== undefined && Date.parse(timestamp ?? '') <= Date.parse(replayTimestamp)) {
@@ -168,16 +168,31 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       await storeReplayTimestamp(replayTimestamp);
     }
 
-    try {
-      await notification.call(this, method, params);
-    }
-    catch (err) {
-      console.error('error handling event - reconnecting to replay it');
-      console.error(err);
-
-      this.eventFailed = true;
-      this.terminate();
+    /* An earlier event failed, so this one is replayed after it */
+    if (this.eventFailed) {
       return;
+    }
+
+    /* Without a timestamp, an equal event can be a new one */
+    if (!timestamp || !handledEvents.has(hash)) {
+      try {
+        await notification.call(this, method, params);
+      }
+      catch (err) {
+        console.error('error handling event - reconnecting to replay it');
+        console.error(err);
+
+        this.eventFailed = true;
+        this.terminate();
+        return;
+      }
+
+      handledEvents.add(hash);
+
+      if (handledEvents.size > MAX_HANDLED_EVENTS) {
+        /* A Set keeps the order in which values were added, so the first is the oldest */
+        handledEvents.delete(handledEvents.values().next().value!);
+      }
     }
 
     if (timestamp) {
