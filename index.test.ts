@@ -824,6 +824,15 @@ test('does not move the replay position past the present time', OPTIONS, async (
   assert.ok(Date.parse(from) <= Date.now() - 600000);
 });
 
+/* The clock of the server was ahead for the last event that an earlier version of the client handled */
+test('does not load a stored timestamp that is later than the present time', OPTIONS, async (t) => {
+  const tomorrow = new Date(Date.now() + 86400000).toISOString();
+  const { server, signal } = await start(t, { stored: `${tomorrow}\n${tomorrow} hash` });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  assert.ok(Date.parse(subscription.params.from) <= Date.now());
+});
+
 test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);

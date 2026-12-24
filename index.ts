@@ -274,7 +274,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
 
 function newReplay(from: string): Replay {
   /* In one format, because the server refuses some of those that can be parsed, and stored lines are split on spaces */
-  return { from: new Date(from).toISOString(), handledEvents: new Map() };
+  /* Not past the present time, or events until then would be missed */
+  return { from: new Date(Math.min(Date.parse(from), Date.now())).toISOString(), handledEvents: new Map() };
 }
 
 function rememberEvent({ from, handledEvents }: Replay, hash: string, time: number) {
