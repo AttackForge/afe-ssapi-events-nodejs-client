@@ -278,7 +278,7 @@ async function storeReplayTimestamp(timestamp: string) {
     const { size } = await filehandle.stat();
 
     /* Spaces cover the rest of a longer timestamp, and are ignored when it is loaded */
-    await filehandle.write(timestamp.padEnd(size), 0);
+    await filehandle.writeFile(timestamp.padEnd(size));
     await filehandle.sync();
     replayTimestampStored = true;
   }
