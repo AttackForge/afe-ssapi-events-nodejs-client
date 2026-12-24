@@ -193,7 +193,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     /* Read first, because the integration code can change params */
     const time = Date.parse(params?.timestamp ?? '');
 
-    /* The server replays an event as it first sent it, so the hash is the same */
+    /* A replayed event has the same hash, unless the user's access to its fields changed. It is then */
+    /* handled again. Comparing only the time and record could drop one of two changes in the same ms. */
     const hash = createHash('sha256').update(JSON.stringify([method, params])).digest('base64');
 
     /* The server sends only the event types subscribed to, which all have a replay */

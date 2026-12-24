@@ -134,8 +134,9 @@ Your code will replace the following section within this file:
   until it succeeds. The client waits 1 second before it reconnects, and twice as long after each further
   failure of that event, up to 1 minute.
   * To skip an event that cannot be handled, catch the error.
-  * The same event can arrive more than once, for example when the client stops while handling it. Make sure
-  that your code can handle an event twice.
+  * The same event can arrive more than once, for example when the client stops while handling it, or
+  when your access to some of its fields changes before it is replayed. Make sure that your code
+  can handle an event twice.
   * The client does not limit how long `notification()` can take. While it runs, no other event is handled,
   and the client does not reconnect if the connection drops. Set a time limit on any request your code
   makes, so that one without a response throws an error instead of blocking the client.
