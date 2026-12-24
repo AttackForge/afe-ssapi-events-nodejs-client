@@ -455,6 +455,7 @@ function sendSubscription(this: Client, events: string[], from: string, exitOnFa
         process.exit(1);
       }
     },
+    /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     timeout: setTimeout(() => {
       console.log(`Subscription request ${request.id} timed out - ${outcome}`);
 
