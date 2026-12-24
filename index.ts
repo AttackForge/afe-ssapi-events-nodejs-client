@@ -441,7 +441,8 @@ function dropConnection(this: Client, reason: string) {
   /* While paused, the client does not read heartbeats or answers either. The replay has the events not read, */
   /* because the server gives every event a timestamp. */
   /* The server sends a replay without waiting for the client, so staying connected would only move the waiting */
-  /* events to the memory of the server. */
+  /* events to the memory of the server. A client that is slow but still reads some of them stays connected: it gets */
+  /* through them, and after a reconnect the server would have to send all of the rest again. */
   console.log(this.isPaused ? 'Too many events are waiting - reconnecting once they are handled' : reason);
   this.terminate();
 }

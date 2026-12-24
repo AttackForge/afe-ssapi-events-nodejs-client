@@ -567,6 +567,29 @@ test('receives the events it did not read when it reads no heartbeat in time', O
   assert.deepEqual(output.match(/(?<=handled: ).*/g), events.map(({ name }) => name));
 });
 
+/* The client stops reading again and again, but reads something before each timeout */
+test('stays connected while it slowly handles too many events', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    maxWaitingEvents: 3,
+    heartbeatTimeout: 2000,
+    integration: `
+      await new Promise(resolve => setTimeout(resolve, 400));
+      console.log('handled:', params.name);
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* Large, so that the client cannot read all of them at once */
+  const names = Array.from({ length: 12 }, (_, index) => String(index + 10));
+  const padding = 'x'.repeat(200000);
+  names.forEach(name => sendEvent(socket, { timestamp: `2026-01-02T00:00:${name}.000Z`, name, padding }));
+  const output = await waitForOutput(`handled: ${names.at(-1)}`);
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), names);
+  assert.doesNotMatch(output, /reconnecting/);
+  assert.equal(socket.readyState, socket.OPEN);
+});
+
 /* The server did answer the second request, but the client had stopped reading */
 test('says that too many events wait when it does not read the answer to a subscription', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
