@@ -401,16 +401,18 @@ async function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
   this.heartbeatTimeout = setTimeout(() => {
-    /* While paused, the client does not read heartbeats either. The replay has the events not read, */
-    /* because the server gives every event a timestamp. */
-    /* The server also drops a client that does not answer. It sends a replay without waiting for the client, */
-    /* so staying connected would only move the waiting events to the memory of the server. */
-    if (this.isPaused) {
-      console.log('Too many events are waiting - reconnecting once they are handled');
-    }
-
-    this.terminate();
+    dropConnection.call(this, 'No heartbeat received - reconnecting');
   }, HEARTBEAT_TIMEOUT);
+}
+
+/* Ends a connection on which the client waited too long for a message */
+function dropConnection(this: Client, reason: string) {
+  /* While paused, the client does not read heartbeats or answers either. The replay has the events not read, */
+  /* because the server gives every event a timestamp. */
+  /* The server also drops a client that does not answer. It sends a replay without waiting for the client, */
+  /* so staying connected would only move the waiting events to the memory of the server. */
+  console.log(this.isPaused ? 'Too many events are waiting - reconnecting once they are handled' : reason);
+  this.terminate();
 }
 
 async function loadReplays() {
@@ -627,8 +629,7 @@ function sendSubscription(this: Client, events: string[], from: string, attempt 
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     timeout: setTimeout(() => {
-      console.log(`Subscription request ${request.id} timed out - reconnecting`);
-      this.terminate();
+      dropConnection.call(this, `Subscription request ${request.id} timed out - reconnecting`);
     }, SUBSCRIBE_TIMEOUT)
   };
 
