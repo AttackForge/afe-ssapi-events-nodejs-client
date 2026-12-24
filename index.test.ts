@@ -800,6 +800,20 @@ test('moves a starting position that is later than the first event', OPTIONS, as
   assert.equal(storedTimestamp(directory), '2026-01-02T00:00:59.999Z');
 });
 
+test('does not move the replay position past the present time', OPTIONS, async (t) => {
+  const { server, signal } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* The clock of the server was a day ahead for the first event */
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: new Date(Date.now() + 86400000).toISOString() });
+  sendEvent(socket, { timestamp: new Date().toISOString() });
+  socket.close();
+
+  const { from } = (await reconnected).subscription.params;
+  assert.ok(Date.parse(from) <= Date.now() - 600000);
+});
+
 test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);
