@@ -369,7 +369,7 @@ test('handles every equal event that has no timestamp', OPTIONS, async (t) => {
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['equal', 'equal', 'last']);
 });
 
-test('waits longer after each failure in a row', OPTIONS, async (t) => {
+test('waits longer after each failure of the same event', OPTIONS, async (t) => {
   const { server, signal } = await start(t, {
     integration: `
       if (params.fail) {
@@ -380,21 +380,23 @@ test('waits longer after each failure in a row', OPTIONS, async (t) => {
   let { socket } = await acceptSubscription(server, signal);
 
   /* Returns how long the client takes to subscribe again */
-  async function failEvent() {
+  async function failEvent(name: string) {
     const reconnected = acceptSubscription(server, signal);
     const started = performance.now();
-    sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z', fail: true });
+    sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z', name, fail: true });
     ({ socket } = await reconnected);
 
     return performance.now() - started;
   }
 
-  await failEvent();
-  assert.ok(await failEvent() >= 1900);
+  await failEvent('first');
 
-  /* An event that succeeds ends the row, which would otherwise make the next wait 4 seconds */
+  /* Another event that succeeds does not shorten the wait */
   sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
-  assert.ok(await failEvent() < 3500);
+  assert.ok(await failEvent('first') >= 1900);
+
+  /* Would be 4 seconds if the failures of another event counted */
+  assert.ok(await failEvent('second') < 3500);
 });
 
 test('waits after a failure when the connection dropped before it', OPTIONS, async (t) => {
