@@ -166,7 +166,7 @@ not always arrive in the order of their timestamps. When the client reconnects o
 events of each type later than its position, and skips those it remembers handling.
 
   * On the first start there is no stored position, so the client receives events from `FROM`, or from the
-  time it starts when `FROM` is not set.
+  time it starts when `FROM` is not set. A time in `FROM` without a time zone is the local time of the client.
   * Once a position is stored for an event type, `FROM` is ignored for it. An event type that you add to
   `EVENTS` later has none, so it starts from `FROM` or the time the client starts. To use `FROM` again for
   every type, stop the client and delete the file.

@@ -217,10 +217,9 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
 });
 
-test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
-  const from = '2026-01-01T00:00:00Z';
+test('stores FROM as an ISO 8601 time when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, {
-    from,
+    from: '2026-01-01T10:00:00+10:00',
     integration: `throw new Error('Integration failed');`
   });
   const { socket } = await acceptSubscription(server, signal);
@@ -229,7 +228,7 @@ test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
   sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
   await reconnected;
 
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), storedPositions(from, from));
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), storedPositions(FROM, FROM));
 });
 
 test('stores where the replay started once storing it succeeds', OPTIONS, async (t) => {
@@ -280,7 +279,7 @@ test('replays from the stored timestamp', OPTIONS, async (t) => {
   const { server, signal } = await start(t, { stored: `${stored}\n` });
   const { subscription } = await acceptSubscription(server, signal);
 
-  assert.equal(subscription.params.from, stored);
+  assert.equal(subscription.params.from, '2026-01-02T00:00:00.000Z');
 });
 
 test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (t) => {
@@ -741,9 +740,8 @@ test('receives an event that is published late after a reconnect and after a res
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['later', 'last']);
 });
 
-/* The server accepts a space between the date and the time */
-test('loads a stored position from a FROM that contains a space', OPTIONS, async (t) => {
-  const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00Z' });
+test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);
 
   /* The client stores the positions before it reconnects */
@@ -757,14 +755,14 @@ test('loads a stored position from a FROM that contains a space', OPTIONS, async
   const restarted = await acceptSubscription(second.server, second.signal);
   const [, updated] = await waitForSubscriptions(restarted.socket, restarted.subscriptions, 2, second.signal);
 
-  assert.deepEqual(updated, { events: ['vulnerability-updated'], from: '2026-01-01T00:00:00Z' });
+  assert.deepEqual(updated, { events: ['vulnerability-updated'], from: FROM });
 });
 
 test('loads a stored timestamp that all event types share and that contains a space', OPTIONS, async (t) => {
   const { server, signal } = await start(t, { stored: '2026-01-02 00:00:00Z' });
   const { subscription } = await acceptSubscription(server, signal);
 
-  assert.equal(subscription.params.from, '2026-01-02T00:00:00Z');
+  assert.equal(subscription.params.from, '2026-01-02T00:00:00.000Z');
 });
 
 test('does not store again when it skips a handled event', OPTIONS, async (t) => {
