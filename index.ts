@@ -28,10 +28,10 @@ let eventQueue = Promise.resolve();
 /* Where the replay starts on the next subscribe. The stored copy is read only when the client starts. */
 let replayTimestamp: string | undefined;
 
-/* Whether .replay_timestamp holds replayTimestamp */
+/* Whether .replay_timestamp holds replayTimestamp and the events handled after it */
 let replayTimestampStored = false;
 
-/* Hashes and times of the last events handled, because a replay can include events already handled */
+/* Hashes and times of the last events handled, because a replay includes events already handled */
 const handledEvents = new Map<string, number>();
 const MAX_HANDLED_EVENTS = 1000;
 
@@ -175,7 +175,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
 
     /* The server replays only events later than the replay position, so move it to before this one */
     if (replayTimestamp !== undefined && Date.parse(timestamp ?? '') <= Date.parse(replayTimestamp)) {
-      replayTimestamp = new Date(Date.parse(timestamp!) - 1).toISOString();
+      replayTimestamp = timestampBefore(timestamp!);
       replayTimestampStored = false;
     }
 
@@ -209,10 +209,18 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     if (timestamp) {
       rememberEvent(hash, Date.parse(timestamp));
 
-      replayTimestamp = timestamp;
-      await storeReplayTimestamp(timestamp);
+      /* Other events with this timestamp can still be to come, so the replay includes this one */
+      replayTimestamp = timestampBefore(timestamp);
+      await storeReplayTimestamp(replayTimestamp);
     }
   });
+}
+
+/* Returns the time 1 ms earlier, or the timestamp as it is when it cannot be parsed */
+function timestampBefore(timestamp: string) {
+  const time = Date.parse(timestamp);
+
+  return Number.isNaN(time) ? timestamp : new Date(time - 1).toISOString();
 }
 
 function rememberEvent(hash: string, time: number) {
@@ -248,7 +256,7 @@ async function loadReplayTimestamp() {
 
   try {
     filehandle = await fs.open('.replay_timestamp', 'r');
-    const stored = (await filehandle.readFile('utf8')).trim();
+    const [stored, ...hashes] = (await filehandle.readFile('utf8')).trim().split('\n').map(x => x.trim());
 
     if (stored === '') {
       throw new Error('Left empty by a first write that failed, so the same as no file');
@@ -257,6 +265,9 @@ async function loadReplayTimestamp() {
     if (!Number.isNaN(Date.parse(stored))) {
       timestamp = stored;
       replayTimestampStored = true;
+
+      /* Their times are not stored, but all are later than the timestamp */
+      hashes.forEach(hash => handledEvents.set(hash, Date.parse(stored) + 1));
       console.log('Loaded replay timestamp from storage:', timestamp);
     }
     else {
@@ -283,13 +294,17 @@ async function storeReplayTimestamp(timestamp: string) {
   let filehandle: fs.FileHandle | undefined;
   replayTimestampStored = false;
 
+  /* The replay includes the events handled after the timestamp, so a restarted client has to skip them */
+  const hashes = [...handledEvents].filter(([, time]) => time > Date.parse(timestamp)).map(([hash]) => hash);
+  const content = [timestamp, ...hashes].join('\n');
+
   try {
     /* Not emptied first, so that a failed write leaves the stored timestamp as it was */
     filehandle = await fs.open('.replay_timestamp', fs.constants.O_WRONLY | fs.constants.O_CREAT);
     const { size } = await filehandle.stat();
 
-    /* Spaces cover the rest of a longer timestamp, and are ignored when it is loaded */
-    await filehandle.writeFile(timestamp.padEnd(size));
+    /* Spaces cover the rest of longer content, and are ignored when it is loaded */
+    await filehandle.writeFile(content.padEnd(size));
     await filehandle.sync();
     replayTimestampStored = true;
   }
