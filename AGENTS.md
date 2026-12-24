@@ -51,7 +51,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   itself. It first waits until it has handled every event and none has arrived for a second: during a
   long replay, the server would send events again that the client has forgotten. A failure then is only
   logged. The server replays each request separately, so events keep their order within a type but not
-  between types with different positions.
+  between types with different positions. The type of an event that `notification()` failed to handle is
+  asked for last, because the event can depend on one of another type.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
