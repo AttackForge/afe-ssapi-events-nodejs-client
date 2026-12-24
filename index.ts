@@ -240,6 +240,10 @@ async function loadReplayTimestamp() {
     filehandle = await fs.open('.replay_timestamp', 'r');
     const stored = (await filehandle.readFile('utf8')).trim();
 
+    if (stored === '') {
+      throw new Error('Left empty by a first write that failed, so the same as no file');
+    }
+
     if (!Number.isNaN(Date.parse(stored))) {
       timestamp = stored;
       replayTimestampStored = true;
@@ -266,30 +270,24 @@ async function loadReplayTimestamp() {
 }
 
 async function storeReplayTimestamp(timestamp: string) {
+  let filehandle: fs.FileHandle | undefined;
   replayTimestampStored = false;
 
   try {
-    /* The file can be a symbolic link, and does not exist before the first event */
-    const file = await fs.realpath('.replay_timestamp').catch(() => '.replay_timestamp');
+    /* Not emptied first, so that a failed write leaves the stored timestamp as it was */
+    filehandle = await fs.open('.replay_timestamp', fs.constants.O_WRONLY | fs.constants.O_CREAT);
+    const { size } = await filehandle.stat();
 
-    try {
-      /* Written to another file first, so that a failed write leaves the stored timestamp as it was */
-      await fs.writeFile(`${file}.tmp`, timestamp, { flush: true });
-      await fs.rename(`${file}.tmp`, file);
-    }
-    catch (err) {
-      /* The file cannot be replaced when it is mounted into a container or its directory is read-only */
-      if (!['EACCES', 'EBUSY', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException).code ?? '')) {
-        throw err;
-      }
-
-      await fs.writeFile(file, timestamp, { flush: true });
-    }
-
+    /* Spaces cover the rest of a longer timestamp, and are ignored when it is loaded */
+    await filehandle.write(timestamp.padEnd(size), 0);
+    await filehandle.sync();
     replayTimestampStored = true;
   }
   catch (err) {
     console.error(err);
+  }
+  finally {
+    await filehandle?.close();
   }
 }
 
