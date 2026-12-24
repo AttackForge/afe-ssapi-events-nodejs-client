@@ -373,6 +373,47 @@ test('replays a failed event that is earlier than the first start', OPTIONS, asy
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
 });
 
+test('stores the timestamp when only the file itself can be written', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { stored: FROM });
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* As with a file mounted into a container, no other file can take its place */
+  fs.chmodSync(directory, 0o555);
+
+  try {
+    const timestamp = '2026-01-02T00:00:00.001Z';
+    sendEvent(socket, { timestamp });
+
+    const reconnected = acceptSubscription(server, signal);
+    socket.close();
+    await reconnected;
+
+    assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+  }
+  finally {
+    fs.chmodSync(directory, 0o755);
+  }
+});
+
+test('stores the timestamp in the file that a symbolic link points to', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
+
+  const target = path.join(directory, 'storage', 'timestamp');
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, FROM);
+  fs.symlinkSync(target, path.join(directory, '.replay_timestamp'));
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+  await reconnected;
+
+  assert.equal(fs.readFileSync(target, 'utf8'), timestamp);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {
