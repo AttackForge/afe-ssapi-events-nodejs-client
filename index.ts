@@ -256,8 +256,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
 }
 
 function newReplay(from: string): Replay {
-  /* The server accepts a space before the time, but the stored lines are split on spaces */
-  return { from: from.replace(' ', 'T'), handledEvents: new Map() };
+  /* In one format, because the server refuses some of those that can be parsed, and stored lines are split on spaces */
+  return { from: new Date(from).toISOString(), handledEvents: new Map() };
 }
 
 function rememberEvent({ from, handledEvents }: Replay, hash: string, time: number) {
