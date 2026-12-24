@@ -48,7 +48,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   different replay position, with the event types that have it. It exits with code 1 if a request fails
   or gets no response within 5 seconds. While the connection is open, it subscribes again every hour,
   because the server stops sending an event type when access to it is lost, and does not start again by
-  itself. A failure then is only logged.
+  itself. A failure then is only logged. The server replays each request separately, so events keep their
+  order within a type but not between types with different positions.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
