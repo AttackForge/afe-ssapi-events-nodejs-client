@@ -97,6 +97,22 @@ test('reconnects and replays from the last event', OPTIONS, async (t) => {
   assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
 });
 
+test('connects again when the server does not complete the handshake', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { connectTimeout: 500, integration: '' });
+
+  /* Leaves the first attempt without an answer */
+  const { handleUpgrade } = server;
+  const attempted = new Promise<void>((resolve) => {
+    server.handleUpgrade = () => {
+      server.handleUpgrade = handleUpgrade;
+      resolve();
+    };
+  });
+  await attempted;
+
+  await acceptSubscription(server, signal);
+});
+
 test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
   const { server, signal } = await start(t);
 
@@ -961,9 +977,10 @@ async function start(t: TestContext, options: {
   diskFull?: boolean,
   maxHandledEvents?: number,
   reconnectInterval?: number,
+  connectTimeout?: number,
   events?: string
 } = {}) {
-  const { integration, from, stored, diskFull, maxHandledEvents, reconnectInterval, events } = {
+  const { integration, from, stored, diskFull, maxHandledEvents, reconnectInterval, connectTimeout, events } = {
     from: FROM,
     events: 'vulnerability-created, vulnerability-updated',
     ...options
@@ -983,7 +1000,7 @@ async function start(t: TestContext, options: {
 
   const script = integration === undefined
     ? path.join(import.meta.dirname, 'index.ts')
-    : copyClient(directory, integration, maxHandledEvents, reconnectInterval);
+    : copyClient(directory, integration, { maxHandledEvents, reconnectInterval, connectTimeout });
 
   /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
   const limit = diskFull ? 'ulimit -f 0; ' : '';
@@ -1043,8 +1060,12 @@ async function start(t: TestContext, options: {
 }
 
 /* Writes a copy of index.ts to the directory, with the given code in place of the integration code */
-/* and, when given, another MAX_HANDLED_EVENTS and RECONNECT_INTERVAL */
-function copyClient(directory: string, integration: string, maxHandledEvents = 1000, reconnectInterval = 3600000) {
+/* and, when given, other values of its constants */
+function copyClient(directory: string, integration: string, {
+  maxHandledEvents = 1000,
+  reconnectInterval = 3600000,
+  connectTimeout = 30000
+}) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
   function setConstant(name: string, value: number) {
@@ -1055,6 +1076,7 @@ function copyClient(directory: string, integration: string, maxHandledEvents = 1
 
   setConstant('MAX_HANDLED_EVENTS', maxHandledEvents);
   setConstant('RECONNECT_INTERVAL', reconnectInterval);
+  setConstant('CONNECT_TIMEOUT', connectTimeout);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
