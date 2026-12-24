@@ -206,8 +206,11 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     const replay = replays.get(method) ?? newReplay(new Date().toISOString());
     replays.set(method, replay);
 
-    /* The server replays only events later than the replay position, so move it to before this one */
-    if (time <= Date.parse(replay.from)) {
+    /* The server replays only events later than the replay position, so move it to before this one until */
+    /* it is handled */
+    const position = Date.parse(replay.from);
+
+    if (time <= position) {
       replay.from = new Date(time - 1).toISOString();
       replaysStored = false;
     }
@@ -245,9 +248,11 @@ function queueEvent(this: Client, method: string, params: EventParams) {
 
     if (!Number.isNaN(time)) {
       /* The server holds back new events until a replay ends, so this does not pass events still to be replayed. */
-      /* Never moves back here, because the events before the position can be forgotten. */
-      if (time - REPLAY_OVERLAP > Date.parse(replay.from)) {
-        replay.from = new Date(time - REPLAY_OVERLAP).toISOString();
+      /* Never ends up further back, because the events before the position can be forgotten. */
+      const newPosition = Math.max(position, time - REPLAY_OVERLAP);
+
+      if (newPosition !== Date.parse(replay.from)) {
+        replay.from = new Date(newPosition).toISOString();
         replaysStored = false;
       }
 
