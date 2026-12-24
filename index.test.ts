@@ -202,7 +202,7 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   const { server, signal, directory, waitForOutput } = await start(t);
   const { socket } = await acceptSubscription(server, signal);
 
-  /* A directory in place of the file cannot be replaced by it */
+  /* A directory in place of the file cannot be opened for writing */
   fs.mkdirSync(path.join(directory, '.replay_timestamp'));
 
   const timestamp = '2026-01-02T00:00:00.001Z';
@@ -236,7 +236,7 @@ test('stores where the replay started once storing it succeeds', OPTIONS, async 
   });
   const { socket } = await acceptSubscription(server, signal);
 
-  /* A directory in place of the file cannot be replaced by it */
+  /* A directory in place of the file cannot be opened for writing */
   const file = path.join(directory, '.replay_timestamp');
   fs.mkdirSync(file);
 
@@ -391,7 +391,6 @@ test('stores the timestamp when only the file itself can be written', OPTIONS, a
   const { server, signal, directory } = await start(t, { stored: FROM });
   const { socket } = await acceptSubscription(server, signal);
 
-  /* As with a file mounted into a container, no other file can take its place */
   fs.chmodSync(directory, 0o555);
 
   try {
@@ -409,13 +408,34 @@ test('stores the timestamp when only the file itself can be written', OPTIONS, a
   }
 });
 
+test('stores a timestamp that is shorter than the stored one', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { stored: '2026-01-01T10:00:00.000+10:00' });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+  await reconnected;
+
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').trim(), timestamp);
+});
+
+/* A first write that fails leaves the file empty */
+test('replays from FROM when the stored timestamp is empty', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { stored: '' });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  assert.equal(subscription.params.from, FROM);
+});
+
 test('stores the timestamp in the file that a symbolic link points to', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t);
   const { socket } = await acceptSubscription(server, signal);
 
   const target = path.join(directory, 'storage', 'timestamp');
   fs.mkdirSync(path.dirname(target));
-  fs.writeFileSync(target, FROM);
   fs.symlinkSync(target, path.join(directory, '.replay_timestamp'));
 
   const timestamp = '2026-01-02T00:00:00.001Z';

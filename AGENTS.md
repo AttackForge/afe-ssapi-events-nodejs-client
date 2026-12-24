@@ -37,7 +37,7 @@ All configuration is through environment variables:
 | `EVENTS` | yes | Comma-separated event types to subscribe to |
 | `X_SSAPI_KEY` | yes | API key, sent as the `X-SSAPI-KEY` header |
 | `PORT` | no | Defaults to 443 |
-| `FROM` | no | ISO 8601 timestamp to replay events from. Used only when `.replay_timestamp` cannot be opened as the client starts. |
+| `FROM` | no | ISO 8601 timestamp to replay events from. Used only when `.replay_timestamp` is empty or cannot be opened as the client starts. |
 
 ## How it works
 
@@ -53,9 +53,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   the wait doubles with each failure in a row, up to 1 minute, until an event succeeds.
 - **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
   event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
-  `.replay_timestamp` in the working directory, which is read only when the client starts. The write
-  goes to `.replay_timestamp.tmp`, which then replaces it, so a failed write does not empty it. A
-  file that cannot be replaced, such as one mounted into a container, is written directly. With
+  `.replay_timestamp` in the working directory, which is read only when the client starts. The file
+  is overwritten in place, never emptied first, so a failed write keeps the timestamp it holds. With
   no stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which
   is stored when the first event arrives. The server replays only events later than `from`, so an
   event that is not later than the replay position first moves it to 1 ms before that event. Events
@@ -72,6 +71,5 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - Use only TypeScript syntax that Node can strip: no enums, namespaces or parameter properties.
   `erasableSyntaxOnly` in `tsconfig.json` enforces this.
 - Avoid adding dependencies.
-- `.replay_timestamp` and `.replay_timestamp.tmp` are runtime state. Do not commit them. Deleting
-  `.replay_timestamp` changes where replay starts.
+- `.replay_timestamp` is runtime state. Do not commit it. Deleting it changes where replay starts.
 - When changing configuration or setup steps, update `README.md` too.
