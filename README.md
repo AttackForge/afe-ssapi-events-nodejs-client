@@ -167,10 +167,10 @@ directory you run it from. The position is ten minutes before the latest event h
 not always arrive in the order of their timestamps. When the client reconnects or restarts, it receives the
 events of each type later than its position, and skips those it remembers handling.
 
-  * On the first start there is no stored position, so the client receives events from `FROM`, or from the
-  time it starts when `FROM` is not set. A time in `FROM` without a time zone is the local time of the client.
+  * On the first start there is no stored position, so the client receives events from `FROM`, or from ten
+  minutes before it starts when `FROM` is not set, in case its clock is ahead of the server's. A time in `FROM` without a time zone is the local time of the client.
   * Once a position is stored for an event type, `FROM` is ignored for it. An event type that you add to
-  `EVENTS` later has none, so it starts from `FROM` or the time the client starts. To use `FROM` again for
+  `EVENTS` later has none, so it starts from `FROM` or ten minutes before the client starts. To use `FROM` again for
   every type, stop the client and delete the file.
   * Keep the file when you move or redeploy the client. In a container, store it on a volume. If it is lost,
   events sent while the client was stopped are missed unless you set `FROM`.

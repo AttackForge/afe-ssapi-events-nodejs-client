@@ -78,7 +78,7 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   client starts. A file with only a timestamp, or with a timestamp and then lines of a time and a hash,
   as earlier versions wrote, is valid and applies to every event type. The file is overwritten in place,
   never emptied first, so a failed write keeps the positions it holds. An event type with no stored
-  position is replayed from `FROM` or else the time of the first subscribe, which is stored when the
+  position is replayed from `FROM` or else ten minutes before the first subscribe, which is stored when the
   first event arrives.
 
 ## Conventions
