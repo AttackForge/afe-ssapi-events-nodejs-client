@@ -9,7 +9,8 @@ import path from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-/* Runs index.ts as a child process against a local mock of the Events API */
+/* Runs index.ts as a child process against a local mock of the Events API. */
+/* The made-up events reach notification(), so any integration code there runs on them. */
 
 const API_KEY = 'test-key';
 const FROM = '2026-01-01T00:00:00.000Z';
@@ -105,8 +106,8 @@ async function start(t: TestContext) {
 
   const client = spawn(process.execPath, [path.join(import.meta.dirname, 'index.ts')], {
     cwd: directory,
+    /* Not the environment of the shell, which can hold credentials for an integration */
     env: {
-      ...process.env,
       NODE_EXTRA_CA_CERTS: certificate,
       HOSTNAME: 'localhost',
       PORT: String((https.address() as AddressInfo).port),

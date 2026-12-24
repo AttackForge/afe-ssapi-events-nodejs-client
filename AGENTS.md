@@ -18,9 +18,13 @@ or build step. `npm run typecheck` runs `tsc`, which only checks types.
 
 `npm test` runs `index.test.ts` with the test runner built into Node. It starts the client as a child
 process against a local mock WebSocket server, so it needs no tenant or API key. It needs `openssl`
-on the path to create a throwaway certificate, because the client always connects with `wss://`. The
-event test relies on `notification()` printing the event. Behaviour the mock does not cover needs a
-tenant and an API key to check.
+on the path to create a throwaway certificate, because the client always connects with `wss://`.
+Behaviour the mock does not cover needs a tenant and an API key to check.
+
+The tests send made-up events to the real `notification()`, so in a copy with integration code they
+run that code: do not run them where it would act on a live system. The client gets only the
+environment variables the tests set, not those of the shell. The event test relies on
+`notification()` printing the event.
 
 ## Configuration
 
