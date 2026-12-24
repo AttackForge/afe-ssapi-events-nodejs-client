@@ -114,7 +114,7 @@ test('connects again when the server does not complete the handshake', OPTIONS, 
 });
 
 test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
-  const { server, signal } = await start(t);
+  const { server, signal } = await start(t, { integration: '', subscribeTimeout: 1500 });
 
   const [socket] = await once(server, 'connection', { signal });
   await nextMessage(socket, signal);
@@ -124,7 +124,7 @@ test('keeps running when the connection drops while subscribing', OPTIONS, async
   const { socket: newSocket } = await reconnected;
 
   /* Longer than the client waits for a response to the first subscribe request */
-  await setTimeout(5000, undefined, { signal });
+  await setTimeout(2000, undefined, { signal });
 
   const reply = nextMessage(newSocket, signal);
   newSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
@@ -400,10 +400,11 @@ test('handles every equal event that has no timestamp', OPTIONS, async (t) => {
 test('handles no event before every subscription is answered', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated',
+    subscribeTimeout: 1500,
     integration: `
       /* Blocks for longer than a subscription may take */
       if (params.block) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5500);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
       }
       console.log('handled:', params.timestamp);
     `
@@ -422,9 +423,84 @@ test('handles no event before every subscription is answered', OPTIONS, async (t
   await setTimeout(200);
   socket.send(JSON.stringify({ jsonrpc: '2.0', result: second.params.events, id: second.id }));
 
-  /* The client would exit after the first event if the second request had timed out */
+  /* The client would drop the connection after the first event if the second request had timed out */
   sendEvent(socket, { timestamp: '2026-01-04T00:00:01.000Z' });
   await waitForOutput('handled: 2026-01-04T00:00:01.000Z');
+  await setTimeout(200);
+  assert.equal(socket.readyState, socket.OPEN);
+});
+
+/* The connection stays open, so nothing else would show that there is no subscription */
+test('subscribes again on the same connection when it is refused, waiting longer each time', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t);
+  const [socket] = await once(server, 'connection', { signal });
+  const { id, params } = await nextMessage(socket, signal);
+
+  let answered = performance.now();
+  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Forbidden' }, id }));
+
+  const second = await nextMessage(socket, signal);
+  assert.ok(performance.now() - answered >= 900);
+  assert.deepEqual(second.params, params);
+
+  answered = performance.now();
+  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: second.id }));
+  const third = await nextMessage(socket, signal);
+  assert.ok(performance.now() - answered >= 1900);
+  assert.deepEqual(third.params, params);
+
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: params.events, id: third.id }));
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  await waitForOutput('method: vulnerability-created');
+});
+
+test('handles the events of one subscription while another is refused', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated'
+  });
+  const [socket] = await once(server, 'connection', { signal });
+
+  socket.on('message', (data: Buffer) => {
+    const { id, params } = JSON.parse(data.toString());
+    const answer = params.events.includes('vulnerability-created')
+      ? { result: params.events }
+      : { error: { code: -32000, message: 'Server error' } };
+    socket.send(JSON.stringify({ jsonrpc: '2.0', ...answer, id }));
+  });
+
+  sendEvent(socket, { timestamp: '2026-01-04T00:00:00.000Z' });
+  await waitForOutput('method: vulnerability-created');
+});
+
+test('connects again when a subscription is not answered, waiting longer each time', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { integration: '', subscribeTimeout: 500 });
+
+  async function leaveUnanswered() {
+    const [socket] = await once(server, 'connection', { signal });
+    await nextMessage(socket, signal);
+    return performance.now();
+  }
+
+  const first = await leaveUnanswered();
+  const second = await leaveUnanswered();
+  await acceptSubscription(server, signal);
+
+  /* The timeout, and then 1 second after the first failure and 2 after the second */
+  assert.ok(second - first >= 1400);
+  assert.ok(performance.now() - second >= 2400);
+});
+
+test('exits when a subscription is refused because the request is wrong', OPTIONS, async (t) => {
+  const { server, signal } = await start(t);
+  const [socket] = await once(server, 'connection', { signal });
+  const { id } = await nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32602, message: 'Invalid params' }, id }));
+
+  if (!signal.aborted) {
+    await once(signal, 'abort');
+  }
+
+  assert.equal(signal.reason.message, 'The client exited with code 1');
 });
 
 test('waits longer after each failure of the same event', OPTIONS, async (t) => {
@@ -1026,9 +1102,10 @@ async function start(t: TestContext, options: {
   maxHandledEvents?: number,
   reconnectInterval?: number,
   connectTimeout?: number,
+  subscribeTimeout?: number,
   events?: string
 } = {}) {
-  const { integration, from, stored, diskFull, maxHandledEvents, reconnectInterval, connectTimeout, events } = {
+  const { integration, from, stored, diskFull, events, ...constants } = {
     from: FROM,
     events: 'vulnerability-created, vulnerability-updated',
     ...options
@@ -1048,7 +1125,7 @@ async function start(t: TestContext, options: {
 
   const script = integration === undefined
     ? path.join(import.meta.dirname, 'index.ts')
-    : copyClient(directory, integration, { maxHandledEvents, reconnectInterval, connectTimeout });
+    : copyClient(directory, integration, constants);
 
   /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
   const limit = diskFull ? 'ulimit -f 0; ' : '';
@@ -1112,7 +1189,8 @@ async function start(t: TestContext, options: {
 function copyClient(directory: string, integration: string, {
   maxHandledEvents = 1000,
   reconnectInterval = 3600000,
-  connectTimeout = 30000
+  connectTimeout = 30000,
+  subscribeTimeout = 30000
 }) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
@@ -1125,6 +1203,7 @@ function copyClient(directory: string, integration: string, {
   setConstant('MAX_HANDLED_EVENTS', maxHandledEvents);
   setConstant('RECONNECT_INTERVAL', reconnectInterval);
   setConstant('CONNECT_TIMEOUT', connectTimeout);
+  setConstant('SUBSCRIBE_TIMEOUT', subscribeTimeout);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);

@@ -45,12 +45,15 @@ Everything is in `index.ts` (an ES module, with `ws` as the only runtime depende
 JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 
 - **Subscribe:** on open, the client sends a `subscribe` request with `events` and `from` for each
-  different replay position, with the event types that have it. It exits with code 1 if a request fails
-  or gets no response within 5 seconds, and handles no event before every request is answered. The server
-  replays each request separately, so events keep their order within a type but not between types with
-  different positions. The type of an event that `notification()` failed to handle twice is asked for
-  last until the event succeeds, because it can depend on one of another type. One failure can be
-  temporary, and does not change the order.
+  different replay position, with the event types that have it. A request refused with `-32603`, `-32000`
+  or `-32001` is sent again on the same connection, after 1 second and then twice as long after each
+  further refusal, up to 1 minute. Without an answer in 30 seconds, the client drops the connection and
+  reconnects, with the same waits. Any other error means that the request itself is wrong, so the client
+  exits with code 1. It handles no event before every request is answered. The server replays each
+  request separately, so events keep their order within a type but not between types with different
+  positions. The type of an event that `notification()` failed to handle twice is asked for last until
+  the event succeeds, because it can depend on one of another type. One failure can be temporary, and
+  does not change the order.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
@@ -59,8 +62,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   same event, up to 1 minute. The client also closes the connection every hour, because the server stops
   sending an event type when access to it is lost, and does not start again by itself. Subscribing again
   on the open connection would not end a replay under way: its events would then arrive again after the
-  client has forgotten them. A user who has lost access to every event is then refused, so the client
-  exits, as on any other reconnect.
+  client has forgotten them. A user who has lost access to every event is then refused, and the client
+  keeps trying until access returns.
 - **Replay:** each event type has a replay position of its own. With one for all, the other types would
   move it on while the server is not sending a type, and what was missed of that type would be lost.
   Events are handled one at a time, in order. The server replays only events later than `from`, and can
