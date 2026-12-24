@@ -254,6 +254,25 @@ test('stores where the replay started once storing it succeeds', OPTIONS, async 
   assert.equal(fs.readFileSync(file, 'utf8'), FROM);
 });
 
+test('replays from the timestamp as received when notification() changes it', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      params.timestamp = 'changed';
+      console.log('event handled');
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+  await waitForOutput('event handled');
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, timestamp);
+});
+
 test('replays from the stored timestamp', OPTIONS, async (t) => {
   const stored = '2026-01-02T00:00:00Z';
   const { server, signal } = await start(t, { stored: `${stored}\n` });
