@@ -113,6 +113,68 @@ test('connects again when the server does not complete the handshake', OPTIONS, 
   await acceptSubscription(server, signal);
 });
 
+test('exits when the server refuses the connection with 403', OPTIONS, async (t) => {
+  const { server, signal } = await start(t);
+  await refuseConnection(server, '403 Forbidden');
+
+  if (!signal.aborted) {
+    await once(signal, 'abort');
+  }
+
+  assert.equal(signal.reason.message, 'The client exited with code 1');
+});
+
+test('exits when the server closes the connection with 1008, after the event being handled', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      console.log('event started');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      console.log('event handled');
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  await waitForOutput('event started');
+
+  const exited = once(signal, 'abort');
+  socket.close(1008, 'The API key is not valid');
+  await waitForOutput('event handled');
+  await exited;
+
+  assert.equal(signal.reason.message, 'The client exited with code 1');
+});
+
+test('waits before connecting again when the server refuses the connection with 401', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, { integration: '', unauthorizedDelay: 3000 });
+  await refuseConnection(server, '401 Unauthorized');
+
+  const refused = performance.now();
+  await acceptSubscription(server, signal);
+  assert.ok(performance.now() - refused >= 2900);
+  await waitForOutput('Check X_SSAPI_KEY');
+});
+
+test('waits longer after each failure to connect, until a connection works', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t);
+  await refuseConnection(server, '503 Service Unavailable');
+  const first = performance.now();
+  await refuseConnection(server, '503 Service Unavailable');
+  const second = performance.now();
+  const { socket } = await acceptSubscription(server, signal);
+
+  assert.ok(second - first >= 900);
+  assert.ok(performance.now() - second >= 1900);
+
+  await waitForOutput('Subscribed to the following events:');
+  const reconnected = acceptSubscription(server, signal);
+  const dropped = performance.now();
+  socket.terminate();
+  await reconnected;
+
+  /* Would be 4 seconds if the earlier failures still counted */
+  assert.ok(performance.now() - dropped < 3000);
+});
+
 test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
   const { server, signal } = await start(t, { integration: '', subscribeTimeout: 1500 });
 
@@ -1162,6 +1224,7 @@ async function start(t: TestContext, options: {
   reconnectInterval?: number,
   connectTimeout?: number,
   subscribeTimeout?: number,
+  unauthorizedDelay?: number,
   events?: string
 } = {}) {
   const { integration, from, stored, diskFull, events, ...constants } = {
@@ -1249,7 +1312,8 @@ function copyClient(directory: string, integration: string, {
   maxHandledEvents = 1000,
   reconnectInterval = 3600000,
   connectTimeout = 30000,
-  subscribeTimeout = 30000
+  subscribeTimeout = 30000,
+  unauthorizedDelay = 300000
 }) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
@@ -1263,6 +1327,7 @@ function copyClient(directory: string, integration: string, {
   setConstant('RECONNECT_INTERVAL', reconnectInterval);
   setConstant('CONNECT_TIMEOUT', connectTimeout);
   setConstant('SUBSCRIBE_TIMEOUT', subscribeTimeout);
+  setConstant('UNAUTHORIZED_DELAY', unauthorizedDelay);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
@@ -1272,6 +1337,19 @@ function copyClient(directory: string, integration: string, {
   fs.symlinkSync(path.join(import.meta.dirname, 'node_modules'), path.join(directory, 'node_modules'));
 
   return script;
+}
+
+/* Answers the next attempt to connect with the status, and accepts those after it */
+async function refuseConnection(server: WebSocketServer, status: string) {
+  const { handleUpgrade } = server;
+
+  await new Promise<void>((resolve) => {
+    server.handleUpgrade = (request, socket) => {
+      server.handleUpgrade = handleUpgrade;
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      resolve();
+    };
+  });
 }
 
 /* Waits for a client to connect and subscribe, and confirms this and every later subscription. */
