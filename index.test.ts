@@ -598,6 +598,67 @@ test('says that too many events wait when it does not read the answer to a subsc
 });
 
 /* The connection stays open, so nothing else would show that there is no subscription */
+test('handles an event that takes longer than the heartbeat timeout to arrive', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    heartbeatTimeout: 1000,
+    integration: `console.log('handled:', params.timestamp);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  const reconnected = once(server, 'connection', { signal });
+  await sendEventSlowly(socket, { timestamp }, 2500, signal);
+  const output = await waitForOutput(`handled: ${timestamp}`);
+  assert.doesNotMatch(output, /No heartbeat received/);
+
+  /* Nothing more arrives */
+  await waitForOutput('No heartbeat received');
+  await reconnected;
+});
+
+/* The server closes a connection without a reply for too long, and its heartbeat waits behind the event */
+test('replies to the server while an event arrives', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    earlyReplyInterval: 500,
+    integration: `console.log('handled:', params.timestamp);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const replies: any[] = [];
+  socket.on('message', data => replies.push(JSON.parse(data.toString())));
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  await sendEventSlowly(socket, { timestamp }, 2500, signal);
+  const early = [...replies];
+  await waitForOutput(`handled: ${timestamp}`);
+
+  assert.ok(early.length >= 2 && early.length <= 5, `${early.length} replies`);
+
+  for (const { jsonrpc, id, result } of early) {
+    assert.equal(jsonrpc, '2.0');
+    assert.equal(id, null);
+    assert.equal(new Date(result).toISOString(), result);
+  }
+});
+
+/* The client cannot tell this from a large event that stalls right after a heartbeat */
+test('replies to the server when nothing arrives after a heartbeat', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { earlyReplyInterval: 1000, integration: '' });
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* Shortly before the next reply is due, which the answer puts off */
+  await nextMessage(socket, signal);
+  await setTimeout(600, undefined, { signal });
+  const answer = nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+  assert.equal((await answer).id, 'heartbeat-1');
+
+  const answered = performance.now();
+  assert.equal((await nextMessage(socket, signal)).id, null);
+  assert.ok(performance.now() - answered >= 800);
+  assert.equal((await nextMessage(socket, signal)).id, null);
+});
+
 test('subscribes again on the same connection when it is refused, waiting longer each time', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t);
   const [socket] = await once(server, 'connection', { signal });
@@ -1332,6 +1393,7 @@ async function start(t: TestContext, options: {
   unauthorizedDelay?: number,
   maxWaitingEvents?: number,
   heartbeatTimeout?: number,
+  earlyReplyInterval?: number,
   events?: string
 } = {}) {
   const { integration, from, stored, diskFull, events, ...constants } = {
@@ -1422,7 +1484,8 @@ function copyClient(directory: string, integration: string, {
   subscribeTimeout = 30000,
   unauthorizedDelay = 300000,
   maxWaitingEvents = 1000,
-  heartbeatTimeout = 31000
+  heartbeatTimeout = 31000,
+  earlyReplyInterval = 10000
 }) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
@@ -1439,6 +1502,7 @@ function copyClient(directory: string, integration: string, {
   setConstant('UNAUTHORIZED_DELAY', unauthorizedDelay);
   setConstant('MAX_WAITING_EVENTS', maxWaitingEvents);
   setConstant('HEARTBEAT_TIMEOUT', heartbeatTimeout);
+  setConstant('EARLY_REPLY_INTERVAL', earlyReplyInterval);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
@@ -1519,6 +1583,25 @@ async function waitUntilPaused(socket: WebSocket, signal: AbortSignal) {
 
 function sendEvent(socket: WebSocket, params: object, method = 'vulnerability-created') {
   socket.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
+}
+
+/* Sends an event as one message, in parts over a number of milliseconds, as on a slow link */
+async function sendEventSlowly(socket: WebSocket, params: object, duration: number, signal: AbortSignal) {
+  const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'vulnerability-created', params }));
+
+  /* The header of a text message, with its length in the last two bytes */
+  const header = Buffer.from([0x81, 126, 0, 0]);
+  header.writeUInt16BE(payload.length, 2);
+
+  const message = Buffer.concat([header, payload]);
+  const parts = 20;
+  const size = Math.ceil(message.length / parts);
+
+  for (let start = 0; start < message.length; start += size) {
+    await setTimeout(duration / parts, undefined, { signal });
+    /* ws can only send a whole message */
+    (socket as any)._socket.write(message.subarray(start, start + size));
+  }
 }
 
 /* Sends the events that the server would replay, which are only those later than from */

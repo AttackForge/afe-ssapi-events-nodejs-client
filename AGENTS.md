@@ -61,8 +61,12 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   not use up the memory. If that lasts until the heartbeat timeout, the connection drops, and the replay
   after the reconnect has the events that were not read. The limit does not apply before every subscribe
   request is answered: no event is handled until then, and an answer can come after the events.
-- **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
-  seconds without one, the client terminates the connection.
+- **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31 seconds in
+  which it reads nothing, the client terminates the connection. Any data counts, also a part of a message,
+  because a heartbeat waits behind the events that the server sent before it, and a large one can take
+  longer than that on a slow link. The server closes a connection that has not replied by the time its next
+  heartbeat is due. The client cannot see that a heartbeat is waiting, so 10 seconds after each reply it
+  sends another one that no heartbeat asked for, with a null `id`. The server takes a reply with any `id`.
 - **Reconnect:** any close triggers a new connection after 1 second, and so does an attempt to connect
   that takes 30 seconds. The wait doubles, up to 1 minute, with each connection in a row that fails or
   ends before every subscribe request is answered. After a `401` it is 5 minutes: the server
