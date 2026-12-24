@@ -202,7 +202,7 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   const { server, signal, directory, waitForOutput } = await start(t);
   const { socket } = await acceptSubscription(server, signal);
 
-  /* A directory in place of the file cannot be opened for writing */
+  /* A directory in place of the file cannot be replaced by it */
   fs.mkdirSync(path.join(directory, '.replay_timestamp'));
 
   const timestamp = '2026-01-02T00:00:00.001Z';
@@ -236,7 +236,7 @@ test('stores where the replay started once storing it succeeds', OPTIONS, async 
   });
   const { socket } = await acceptSubscription(server, signal);
 
-  /* A directory in place of the file cannot be opened for writing */
+  /* A directory in place of the file cannot be replaced by it */
   const file = path.join(directory, '.replay_timestamp');
   fs.mkdirSync(file);
 
@@ -281,6 +281,21 @@ test('replays from the stored timestamp', OPTIONS, async (t) => {
   assert.equal(subscription.params.from, stored);
 });
 
+test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (t) => {
+  const stored = '2026-01-02T00:00:00.001Z';
+  const { server, signal, directory } = await start(t, { stored, diskFull: true });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.002Z';
+  sendEvent(socket, { timestamp });
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, timestamp);
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), stored);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {
@@ -304,8 +319,13 @@ test('stores the time of the first start only when an event arrives', OPTIONS, a
 
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
-async function start(t: TestContext, options: { integration?: string, from?: string, stored?: string } = {}) {
-  const { integration, from, stored } = { from: FROM, ...options };
+async function start(t: TestContext, options: {
+  integration?: string,
+  from?: string,
+  stored?: string,
+  diskFull?: boolean
+} = {}) {
+  const { integration, from, stored, diskFull } = { from: FROM, ...options };
 
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
@@ -323,7 +343,10 @@ async function start(t: TestContext, options: { integration?: string, from?: str
     ? path.join(import.meta.dirname, 'index.ts')
     : copyClient(directory, integration);
 
-  const client = spawn(process.execPath, [script], {
+  /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
+  const limit = diskFull ? 'ulimit -f 0; ' : '';
+
+  const client = spawn('/bin/sh', ['-c', `${limit}exec "$0" "$1"`, process.execPath, script], {
     cwd: directory,
     /* Not the environment of the shell, which can hold credentials for an integration */
     env: {
