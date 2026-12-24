@@ -37,8 +37,8 @@ after(() => {
 });
 
 test('sends the API key and subscribes to the events', OPTIONS, async (t) => {
-  const { server, waitForOutput } = await start(t);
-  const { request, subscription } = await acceptSubscription(t, server);
+  const { server, signal, waitForOutput } = await start(t);
+  const { request, subscription } = await acceptSubscription(server, signal);
 
   assert.equal(request.url, '/api/ss/events');
   assert.equal(request.headers['x-ssapi-key'], API_KEY);
@@ -54,10 +54,10 @@ test('sends the API key and subscribes to the events', OPTIONS, async (t) => {
 });
 
 test('answers a heartbeat', OPTIONS, async (t) => {
-  const { server } = await start(t);
-  const { socket } = await acceptSubscription(t, server);
+  const { server, signal } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
 
-  const reply = nextMessage(t, socket);
+  const reply = nextMessage(socket, signal);
   socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
   const { jsonrpc, id, result } = await reply;
 
@@ -68,8 +68,8 @@ test('answers a heartbeat', OPTIONS, async (t) => {
 
 /* Relies on notification() printing the event */
 test('delivers an event to notification()', OPTIONS, async (t) => {
-  const { server, waitForOutput } = await start(t);
-  const { socket } = await acceptSubscription(t, server);
+  const { server, signal, waitForOutput } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
 
   const params = { timestamp: '2026-01-02T03:04:05.678Z', vulnerability: { id: 'example' } };
   sendEvent(socket, params);
@@ -79,13 +79,13 @@ test('delivers an event to notification()', OPTIONS, async (t) => {
 });
 
 test('reconnects and replays from the last event', OPTIONS, async (t) => {
-  const { server, directory } = await start(t);
-  const { socket } = await acceptSubscription(t, server);
+  const { server, signal, directory } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
 
   const timestamp = '2026-01-02T03:04:05.678Z';
   sendEvent(socket, { timestamp });
 
-  const reconnected = acceptSubscription(t, server);
+  const reconnected = acceptSubscription(server, signal);
   socket.close();
   const { subscription } = await reconnected;
 
@@ -124,28 +124,41 @@ async function start(t: TestContext) {
   });
   const exited = once(client, 'exit');
   t.after(async () => {
+    signal.removeEventListener('abort', printOutput);
     client.kill();
     await exited;
   });
+
+  /* Ends every wait when the test times out or the client exits early */
+  const clientExit = new AbortController();
+  client.once('exit', (code) => {
+    clientExit.abort(new Error(`The client exited with code ${code}`));
+  });
+  const signal = AbortSignal.any([t.signal, clientExit.signal]);
+  signal.addEventListener('abort', printOutput);
 
   let output = '';
   client.stdout.setEncoding('utf8').on('data', (data) => {
     output += data;
   });
 
+  function printOutput() {
+    console.error(`${signal.reason}. Output of the client:\n${output}`);
+  }
+
   async function waitForOutput(text: string) {
     while (!output.includes(text)) {
-      await once(client.stdout, 'data', { signal: t.signal });
+      await once(client.stdout, 'data', { signal });
     }
   }
 
-  return { server, directory, waitForOutput };
+  return { server, signal, directory, waitForOutput };
 }
 
 /* Waits for a client to connect and subscribe, and confirms the subscription */
-async function acceptSubscription(t: TestContext, server: WebSocketServer) {
-  const [socket, request] = await once(server, 'connection', { signal: t.signal });
-  const subscription = await nextMessage(t, socket);
+async function acceptSubscription(server: WebSocketServer, signal: AbortSignal) {
+  const [socket, request] = await once(server, 'connection', { signal });
+  const subscription = await nextMessage(socket, signal);
 
   socket.send(JSON.stringify({
     jsonrpc: '2.0',
@@ -156,8 +169,8 @@ async function acceptSubscription(t: TestContext, server: WebSocketServer) {
   return { socket: socket as WebSocket, request, subscription };
 }
 
-async function nextMessage(t: TestContext, socket: WebSocket) {
-  const [data] = await once(socket, 'message', { signal: t.signal });
+async function nextMessage(socket: WebSocket, signal: AbortSignal) {
+  const [data] = await once(socket, 'message', { signal });
   return JSON.parse(data.toString());
 }
 
