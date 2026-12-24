@@ -328,6 +328,20 @@ test('replays failed and waiting events that are not later than the last handled
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['handled', 'waiting', 'failed']);
 });
 
+test('handles every equal event that has no timestamp', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `console.log('handled:', params.name);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  sendEvent(socket, { name: 'equal' });
+  sendEvent(socket, { name: 'equal' });
+  sendEvent(socket, { name: 'last' });
+  const output = await waitForOutput('handled: last');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['equal', 'equal', 'last']);
+});
+
 test('waits longer after each failure in a row', OPTIONS, async (t) => {
   const { server, signal } = await start(t, {
     integration: `
