@@ -13,6 +13,8 @@ type PendingRequest = {
   success: (result: unknown, id: string) => void;
   failure: (error: { code?: number } | null, id: string) => void;
   timeout: NodeJS.Timeout;
+  /* The number of the ping sent when the request timed out */
+  ping?: number;
 };
 
 /* WebSocket with the connection state used by this client */
@@ -32,6 +34,8 @@ type Client = WebSocket & {
   answered?: boolean;
   /* How many events wait to be handled */
   waitingEvents?: number;
+  /* How many pings the client has sent */
+  pings?: number;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -166,12 +170,15 @@ async function connect() {
     });
   });
 
-  /* The reply to the ping sent when a subscribe request timed out. An answer sent before it would have arrived. */
+  /* The reply to a ping sent when a subscribe request timed out. An answer sent before it would have arrived. */
   ws.on('pong', function(data) {
-    const id = data.toString();
+    const latest = Number(data.toString());
 
-    if (id in (ws.pendingRequests ?? {})) {
-      dropConnection.call(ws, `Subscription request ${id} timed out - reconnecting`);
+    /* Also the requests of earlier pings, because the server can reply to only the last of several */
+    const unanswered = Object.entries(ws.pendingRequests ?? {}).find(([, { ping }]) => ping !== undefined && ping <= latest);
+
+    if (unanswered !== undefined) {
+      dropConnection.call(ws, `Subscription request ${unanswered[0]} timed out - reconnecting`);
     }
   });
 
@@ -670,9 +677,12 @@ function sendSubscription(this: Client, events: string[], from: string, attempt 
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     /* But the answer waits behind the events sent before it, which can take longer on a slow link. The reply to a */
-    /* ping waits behind the answer, so the client drops the connection only when that arrives first. */
+    /* ping waits behind the answer, so the client drops the connection only when that arrives first. It has no time */
+    /* limit, as every WebSocket server has to reply to a ping. Without one, the hourly reconnect ends the wait. */
     timeout: setTimeout(() => {
-      this.ping(request.id);
+      this.pings = (this.pings ?? 0) + 1;
+      this.pendingRequests[request.id].ping = this.pings;
+      this.ping(String(this.pings));
     }, SUBSCRIBE_TIMEOUT)
   };
 
