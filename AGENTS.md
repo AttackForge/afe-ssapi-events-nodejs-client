@@ -59,8 +59,10 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
   While 1000 of them wait, the client reads nothing more, heartbeats included, so that a long replay does
   not use up the memory. If that lasts until the heartbeat timeout, the connection drops, and the replay
-  after the reconnect has the events that were not read. The limit does not apply before every subscribe
-  request is answered: no event is handled until then, and an answer can come after the events.
+  after the reconnect has the events that were not read. A client that is slow but reads some of them in
+  that time stays connected, because the server would have to send all of the rest again. The limit does not
+  apply before every subscribe request is answered: no event is handled until then, and an answer can come
+  after the events.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31 seconds in
   which it reads nothing, the client terminates the connection. Any data counts, also a part of a message,
   because a heartbeat waits behind the events that the server sent before it, and a large one can take
