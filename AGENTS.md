@@ -59,8 +59,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   are the last 1000 it handled and any not earlier than the event handled last. If `notification()`
   throws, the client drops the connection and reconnects, so the event is replayed until it succeeds.
 - **Stored position:** `.replay_timestamp` in the working directory holds the replay position on its
-  first line, then a hash of each remembered event later than it, one per line, so that a restarted
-  client skips those too. It is read only when the client starts. A file with only a timestamp is
+  first line, then the time and hash of each remembered event later than it, one per line, so that a
+  restarted client skips those too. It is read only when the client starts. A file with only a timestamp is
   valid. The file is overwritten in place, never emptied first, so a failed write keeps the
   timestamp it holds. With no stored timestamp, the replay starts from `FROM` or else the time of the
   first subscribe, which is stored when the first event arrives.
