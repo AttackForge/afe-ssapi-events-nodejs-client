@@ -328,6 +328,33 @@ test('replays failed and waiting events that are not later than the last handled
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['handled', 'waiting', 'failed']);
 });
 
+test('skips every handled event in a replay of more than it remembers', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    maxHandledEvents: 2,
+    integration: `
+      if (params.fail) {
+        throw new Error('Integration failed');
+      }
+      console.log('handled:', params.name);
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  const names = ['1', '2', '3', '4', '5'];
+
+  const reconnected = acceptSubscription(server, signal);
+  names.forEach(name => sendEvent(socket, { timestamp, name }));
+  sendEvent(socket, { timestamp, name: 'last', fail: true });
+  const { socket: newSocket } = await reconnected;
+
+  names.forEach(name => sendEvent(newSocket, { timestamp, name }));
+  sendEvent(newSocket, { timestamp, name: 'last' });
+  const output = await waitForOutput('handled: last');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), [...names, 'last']);
+});
+
 test('handles every equal event that has no timestamp', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     integration: `console.log('handled:', params.name);`
@@ -497,9 +524,10 @@ async function start(t: TestContext, options: {
   integration?: string,
   from?: string,
   stored?: string,
-  diskFull?: boolean
+  diskFull?: boolean,
+  maxHandledEvents?: number
 } = {}) {
-  const { integration, from, stored, diskFull } = { from: FROM, ...options };
+  const { integration, from, stored, diskFull, maxHandledEvents } = { from: FROM, ...options };
 
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
@@ -515,7 +543,7 @@ async function start(t: TestContext, options: {
 
   const script = integration === undefined
     ? path.join(import.meta.dirname, 'index.ts')
-    : copyClient(directory, integration);
+    : copyClient(directory, integration, maxHandledEvents);
 
   /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
   const limit = diskFull ? 'ulimit -f 0; ' : '';
@@ -575,8 +603,13 @@ async function start(t: TestContext, options: {
 }
 
 /* Writes a copy of index.ts to the directory, with the given code in place of the integration code */
-function copyClient(directory: string, integration: string) {
-  const source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
+/* and, when given, another MAX_HANDLED_EVENTS */
+function copyClient(directory: string, integration: string, maxHandledEvents = 1000) {
+  const limit = 'const MAX_HANDLED_EVENTS = 1000;';
+  let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
+  assert.ok(source.includes(limit));
+  source = source.replace(limit, `const MAX_HANDLED_EVENTS = ${maxHandledEvents};`);
+
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
 

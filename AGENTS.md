@@ -58,9 +58,10 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   no stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which
   is stored when the first event arrives. The server replays only events later than `from`, so an
   event that is not later than the replay position first moves it to 1 ms before that event. Events
-  already handled are then sent again: the client skips those among the last 1000 it handled since
-  it started. If `notification()` throws, the client drops the connection and reconnects, so the
-  event is replayed until it succeeds.
+  already handled are then sent again: the client skips those it remembers, which are the last 1000
+  it handled since it started and any not earlier than the event handled last. If `notification()`
+  throws, the client drops the connection and reconnects, so the event is replayed until it
+  succeeds.
 
 ## Conventions
 

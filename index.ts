@@ -31,8 +31,8 @@ let replayTimestamp: string | undefined;
 /* Whether .replay_timestamp holds replayTimestamp */
 let replayTimestampStored = false;
 
-/* Hashes of the last events handled, because a replay can include events that were already handled */
-const handledEvents = new Set<string>();
+/* Hashes and times of the last events handled, because a replay can include events already handled */
+const handledEvents = new Map<string, number>();
 const MAX_HANDLED_EVENTS = 1000;
 
 /* Failures in a row. Each one doubles the wait before the event is replayed. */
@@ -204,19 +204,30 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       }
 
       failures = 0;
-      handledEvents.add(hash);
-
-      if (handledEvents.size > MAX_HANDLED_EVENTS) {
-        /* A Set keeps the order in which values were added, so the first is the oldest */
-        handledEvents.delete(handledEvents.values().next().value!);
-      }
     }
 
     if (timestamp) {
+      rememberEvent(hash, Date.parse(timestamp));
+
       replayTimestamp = timestamp;
       await storeReplayTimestamp(timestamp);
     }
   });
+}
+
+function rememberEvent(hash: string, time: number) {
+  handledEvents.set(hash, time);
+
+  /* Forgets the oldest first, but none that is still to come in a replay */
+  for (const [handledHash, handledTime] of handledEvents) {
+    if (handledEvents.size <= MAX_HANDLED_EVENTS) {
+      break;
+    }
+
+    if (!(handledTime >= time)) {
+      handledEvents.delete(handledHash);
+    }
+  }
 }
 
 async function heartbeat(this: Client) {
