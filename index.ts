@@ -256,7 +256,7 @@ async function loadReplayTimestamp() {
 
   try {
     filehandle = await fs.open('.replay_timestamp', 'r');
-    const [stored, ...hashes] = (await filehandle.readFile('utf8')).trim().split('\n').map(x => x.trim());
+    const [stored, ...handled] = (await filehandle.readFile('utf8')).trim().split('\n').map(x => x.trim());
 
     if (stored === '') {
       throw new Error('Left empty by a first write that failed, so the same as no file');
@@ -266,8 +266,11 @@ async function loadReplayTimestamp() {
       timestamp = stored;
       replayTimestampStored = true;
 
-      /* Their times are not stored, but all are later than the timestamp */
-      hashes.forEach(hash => handledEvents.set(hash, Date.parse(stored) + 1));
+      for (const line of handled) {
+        const [time, hash] = line.split(' ');
+        handledEvents.set(hash, Date.parse(time));
+      }
+
       console.log('Loaded replay timestamp from storage:', timestamp);
     }
     else {
@@ -295,8 +298,10 @@ async function storeReplayTimestamp(timestamp: string) {
   replayTimestampStored = false;
 
   /* The replay includes the events handled after the timestamp, so a restarted client has to skip them */
-  const hashes = [...handledEvents].filter(([, time]) => time > Date.parse(timestamp)).map(([hash]) => hash);
-  const content = [timestamp, ...hashes].join('\n');
+  const handled = [...handledEvents]
+    .filter(([, time]) => time > Date.parse(timestamp))
+    .map(([hash, time]) => `${new Date(time).toISOString()} ${hash}`);
+  const content = [timestamp, ...handled].join('\n');
 
   try {
     /* Not emptied first, so that a failed write leaves the stored timestamp as it was */

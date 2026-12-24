@@ -545,6 +545,37 @@ test('receives the other events with the timestamp of the last one after a resta
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['3', '4']);
 });
 
+test('skips a handled event after two restarts when an earlier one was handled after it', OPTIONS, async (t) => {
+  const integration = `console.log('handled:', params.name);`;
+  const late = { timestamp: '2026-01-02T00:00:10.000Z', name: 'late' };
+  const early = { timestamp: '2026-01-02T00:00:05.000Z', name: 'early' };
+  const between = { timestamp: '2026-01-02T00:00:07.000Z', name: 'between' };
+  const last = { timestamp: '2026-01-02T00:00:11.000Z', name: 'last' };
+
+  /* Runs a client until it has handled the events, and returns what it stored */
+  async function run(events: { timestamp: string }[], stored?: string) {
+    const { server, signal, directory } = await start(t, { integration, stored });
+    const { socket } = await acceptSubscription(server, signal);
+
+    /* The client stores the events before it reconnects */
+    const reconnected = acceptSubscription(server, signal);
+    events.forEach(event => sendEvent(socket, event));
+    socket.close();
+    await reconnected;
+
+    return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8');
+  }
+
+  const stored = await run([between], await run([late, early]));
+  const { server, signal, waitForOutput } = await start(t, { integration, stored });
+  const { socket, subscription } = await acceptSubscription(server, signal);
+
+  replayEvents(socket, [early, between, late, last], subscription.params.from);
+  const output = await waitForOutput('handled: last');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['last']);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {
@@ -703,7 +734,7 @@ function timestampBefore(timestamp: string) {
   return new Date(Date.parse(timestamp) - 1).toISOString();
 }
 
-/* Hashes of handled events follow the timestamp in the file, each on its own line */
+/* Handled events follow the timestamp in the file, each on its own line */
 function storedTimestamp(directory: string) {
   return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').split('\n')[0].trim();
 }
