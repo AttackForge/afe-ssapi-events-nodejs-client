@@ -238,7 +238,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       return;
     }
 
-    /* Without a valid timestamp, an equal event can be a new one */
+    /* Without a valid timestamp, an equal event can be a new one. The server finds the events to replay by */
+    /* their timestamp, so it does not send such an event again. */
     if (Number.isNaN(time) || !replay.handledEvents.has(hash)) {
       try {
         await notification.call(this, method, params);
