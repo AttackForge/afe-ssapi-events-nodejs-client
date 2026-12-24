@@ -69,6 +69,11 @@ async function connect() {
   ws.on('close', function() {
     clearTimeout(ws.heartbeatTimeout);
 
+    /* Not set when the connection never opened */
+    for (const pendingRequest of Object.values(ws.pendingRequests ?? {})) {
+      clearTimeout(pendingRequest.timeout);
+    }
+
     setTimeout(() => {
       connect();
     }, 1000)
@@ -186,13 +191,19 @@ async function storeReplayTimestamp(timestamp: string) {
 
 async function subscribe(this: Client) {
   const events = process.env.EVENTS!.split(',').map(x => x.trim());
+  const from = await loadReplayTimestamp();
+
+  /* The connection can close while the timestamp is loading */
+  if (this.readyState !== WebSocket.OPEN) {
+    return;
+  }
 
   const request = {
     jsonrpc: "2.0",
     method: "subscribe",
     params: {
       events: events,
-      from: await loadReplayTimestamp()
+      from: from
     },
     id: randomUUID().toString()
   }

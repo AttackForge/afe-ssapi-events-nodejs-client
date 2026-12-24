@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { WebSocketServer, type WebSocket } from 'ws';
 
 /* Runs index.ts as a child process against a local mock of the Events API. */
@@ -92,6 +93,24 @@ test('reconnects and replays from the last event', OPTIONS, async (t) => {
 
   assert.equal(subscription.params.from, timestamp);
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+});
+
+test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
+  const { server, signal } = await start(t);
+
+  const [socket] = await once(server, 'connection', { signal });
+  await nextMessage(socket, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.terminate();
+  const { socket: newSocket } = await reconnected;
+
+  /* Longer than the client waits for a response to the first subscribe request */
+  await setTimeout(5000, undefined, { signal });
+
+  const reply = nextMessage(newSocket, signal);
+  newSocket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+  assert.equal((await reply).id, 'heartbeat-1');
 });
 
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
