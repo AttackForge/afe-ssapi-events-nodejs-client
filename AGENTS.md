@@ -37,33 +37,40 @@ All configuration is through environment variables:
 | `EVENTS` | yes | Comma-separated event types to subscribe to |
 | `X_SSAPI_KEY` | yes | API key, sent as the `X-SSAPI-KEY` header |
 | `PORT` | no | Defaults to 443 |
-| `FROM` | no | ISO 8601 timestamp to replay events from. Used only when `.replay_timestamp` is empty or cannot be opened as the client starts. |
+| `FROM` | no | ISO 8601 timestamp to replay events from. Used as the client starts, for each event type without a valid position in `.replay_timestamp`. |
 
 ## How it works
 
 Everything is in `index.ts` (an ES module, with `ws` as the only runtime dependency). It speaks
 JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 
-- **Subscribe:** on open, the client sends a `subscribe` request with `events` and `from`. It exits
-  with code 1 if the request fails or gets no response within 5 seconds.
+- **Subscribe:** on open, the client sends a `subscribe` request with `events` and `from` for each
+  different replay position, with the event types that have it. It exits with code 1 if a request fails
+  or gets no response within 5 seconds. While the connection is open, it subscribes again every hour,
+  because the server stops sending an event type when access to it is lost, and does not start again by
+  itself. A failure then is only logged.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws,
   the wait doubles with each further failure of the same event, up to 1 minute.
-- **Replay:** events are handled one at a time, in order. The server replays only events later than
+- **Replay:** each event type has a replay position of its own. With one for all, the other types would
+  move it on while the server is not sending a type, and what was missed of that type would be lost.
+  Events are handled one at a time, in order. The server replays only events later than
   `from`, and several events can have the same timestamp. So once `notification()` has succeeded, the
   replay position becomes 1 ms before the event's `params.timestamp`, and is sent as `from` on the
   next subscribe. An event that is not later than the replay position first moves it to 1 ms before
   that event. Events already handled are then sent again: the client skips those it remembers, which
-  are the last 1000 it handled and any not earlier than the event handled last. If `notification()`
+  are the last 1000 of the type it handled and any not earlier than the event handled last. If `notification()`
   throws, the client drops the connection and reconnects, so the event is replayed until it succeeds.
-- **Stored position:** `.replay_timestamp` in the working directory holds the replay position on its
-  first line, then the time and hash of each remembered event later than it, one per line, so that a
-  restarted client skips those too. It is read only when the client starts. A file with only a timestamp is
-  valid. The file is overwritten in place, never emptied first, so a failed write keeps the
-  timestamp it holds. With no stored timestamp, the replay starts from `FROM` or else the time of the
-  first subscribe, which is stored when the first event arrives.
+- **Stored position:** `.replay_timestamp` in the working directory holds a line with the replay
+  position and name of each event type, then one with the time, hash and event type of each remembered
+  event later than its position, so that a restarted client skips those too. It is read only when the
+  client starts. A file with only a timestamp, or with a timestamp and then lines of a time and a hash,
+  as earlier versions wrote, is valid and applies to every event type. The file is overwritten in place,
+  never emptied first, so a failed write keeps the positions it holds. An event type with no stored
+  position is replayed from `FROM` or else the time of the first subscribe, which is stored when the
+  first event arrives.
 
 ## Conventions
 

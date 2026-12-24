@@ -19,21 +19,32 @@ type PendingRequest = {
 type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
+  resubscribeTimeout?: NodeJS.Timeout;
   eventFailedAt?: number;
 };
 
 /* Events are handled one at a time, in the order they arrive */
 let eventQueue = Promise.resolve();
 
-/* Where the replay starts on the next subscribe. The stored copy is read only when the client starts. */
-let replayTimestamp: string | undefined;
+type Replay = {
+  /* Where the replay starts on the next subscribe */
+  from: string;
+  /* Hashes and times of the last events handled, because a replay includes events already handled */
+  handledEvents: Map<string, number>;
+};
 
-/* Whether .replay_timestamp holds replayTimestamp and the events handled after it */
-let replayTimestampStored = false;
+/* The replay of each event type. One position for all types would lose events of a type that the */
+/* server stops sending for a time. The stored copy is read only when the client starts. */
+const replays = new Map<string, Replay>();
 
-/* Hashes and times of the last events handled, because a replay includes events already handled */
-const handledEvents = new Map<string, number>();
+/* Whether .replay_timestamp holds the replay of every event type */
+let replaysStored = false;
+
+/* The most events to remember of each type */
 const MAX_HANDLED_EVENTS = 1000;
+
+/* Subscribing again restores event types that the server stopped sending while access to them was lost */
+const RESUBSCRIBE_INTERVAL = 3600000;
 
 /* Failures of the event that failed last. Each one doubles the wait before the event is replayed. */
 let failures = 0;
@@ -66,6 +77,11 @@ async function connect() {
     process.exit(1);
   }
 
+  if (eventTypes().length === 0) {
+    console.error('Environment variable EVENTS has no event types');
+    process.exit(1);
+  }
+
   if (process.env.X_SSAPI_KEY === undefined) {
     console.error('Environment variable X_SSAPI_KEY is undefined');
     process.exit(1);
@@ -89,6 +105,7 @@ async function connect() {
 
   ws.on('close', function() {
     clearTimeout(ws.heartbeatTimeout);
+    clearTimeout(ws.resubscribeTimeout);
 
     /* Not set when the connection never opened */
     for (const pendingRequest of Object.values(ws.pendingRequests ?? {})) {
@@ -159,7 +176,7 @@ async function connect() {
     ws.pendingRequests = {};
 
     await heartbeat.call(ws);
-    await subscribe.call(ws);
+    await subscribe.call(ws, true);
   });
 }
 
@@ -175,15 +192,19 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     /* The server replays an event as it first sent it, so the hash is the same */
     const hash = createHash('sha256').update(JSON.stringify([method, params])).digest('base64');
 
+    /* The server sends only the event types subscribed to, which all have a replay */
+    const replay = replays.get(method) ?? newReplay(new Date().toISOString());
+    replays.set(method, replay);
+
     /* The server replays only events later than the replay position, so move it to before this one */
-    if (replayTimestamp !== undefined && Date.parse(timestamp ?? '') <= Date.parse(replayTimestamp)) {
-      replayTimestamp = timestampBefore(timestamp!);
-      replayTimestampStored = false;
+    if (Date.parse(timestamp ?? '') <= Date.parse(replay.from)) {
+      replay.from = timestampBefore(timestamp!);
+      replaysStored = false;
     }
 
     /* Not stored earlier, because FROM is ignored once a timestamp is stored */
-    if (replayTimestamp !== undefined && !replayTimestampStored) {
-      await storeReplayTimestamp(replayTimestamp);
+    if (!replaysStored) {
+      await storeReplays();
     }
 
     /* An earlier event failed, so this one is replayed after it */
@@ -192,7 +213,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     /* Without a timestamp, an equal event can be a new one */
-    if (!timestamp || !handledEvents.has(hash)) {
+    if (!timestamp || !replay.handledEvents.has(hash)) {
       try {
         await notification.call(this, method, params);
       }
@@ -209,11 +230,11 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     if (timestamp) {
-      rememberEvent(hash, Date.parse(timestamp));
+      rememberEvent(replay.handledEvents, hash, Date.parse(timestamp));
 
       /* Other events with this timestamp can still be to come, so the replay includes this one */
-      replayTimestamp = timestampBefore(timestamp);
-      await storeReplayTimestamp(replayTimestamp);
+      replay.from = timestampBefore(timestamp);
+      await storeReplays();
     }
   });
 }
@@ -225,7 +246,11 @@ function timestampBefore(timestamp: string) {
   return Number.isNaN(time) ? timestamp : new Date(time - 1).toISOString();
 }
 
-function rememberEvent(hash: string, time: number) {
+function newReplay(from: string): Replay {
+  return { from, handledEvents: new Map() };
+}
+
+function rememberEvent(handledEvents: Map<string, number>, hash: string, time: number) {
   handledEvents.set(hash, time);
 
   /* Forgets the oldest first, but none that is still to come in a replay */
@@ -248,72 +273,99 @@ async function heartbeat(this: Client) {
   }, 30000 + 1000);
 }
 
-async function loadReplayTimestamp() {
-  if (replayTimestamp !== undefined) {
-    return replayTimestamp;
+async function loadReplays() {
+  if (replays.size > 0) {
+    return;
   }
 
-  let filehandle: fs.FileHandle | undefined;
-  let timestamp = new Date().toISOString();
-
   try {
-    filehandle = await fs.open('.replay_timestamp', 'r');
-    const [stored, ...handled] = (await filehandle.readFile('utf8')).trim().split('\n').map(x => x.trim());
+    const lines = (await fs.readFile('.replay_timestamp', 'utf8')).trim().split('\n').map(x => x.trim());
 
-    if (stored === '') {
-      throw new Error('Left empty by a first write that failed, so the same as no file');
+    if (lines[0].includes(' ')) {
+      loadStoredReplays(lines);
+    }
+    else if (!Number.isNaN(Date.parse(lines[0]))) {
+      loadSharedReplay(lines);
     }
 
-    if (!Number.isNaN(Date.parse(stored))) {
-      timestamp = stored;
-      replayTimestampStored = true;
-
-      for (const line of handled) {
-        const [time, hash] = line.split(' ');
-        handledEvents.set(hash, Date.parse(time));
-      }
-
-      console.log('Loaded replay timestamp from storage:', timestamp);
+    if (replays.size > 0) {
+      console.log('Loaded replay timestamps from storage:', [...replays].map(([type, { from }]) => `${from} ${type}`));
     }
-    else {
+    else if (lines[0] !== '') {
       console.log('Invalid timestamp stored in ".replay_timestamp"');
     }
   }
   catch {
-    if (process.env.FROM) {
-      console.log('Loaded replay timestamp from environment:', process.env.FROM);
-      timestamp = process.env.FROM;
-    }
+    /* Nothing is stored before the first event */
   }
-  finally {
-    if (filehandle !== undefined) {
-      await filehandle.close();
+
+  const missing = eventTypes().filter(type => !replays.has(type));
+
+  if (missing.length > 0) {
+    const start = process.env.FROM || new Date().toISOString();
+
+    if (process.env.FROM) {
+      console.log('Loaded replay timestamp from environment:', start);
     }
 
-    replayTimestamp = timestamp;
-    return timestamp;
+    missing.forEach(type => replays.set(type, newReplay(start)));
+  }
+  else {
+    replaysStored = true;
   }
 }
 
-async function storeReplayTimestamp(timestamp: string) {
-  let filehandle: fs.FileHandle | undefined;
-  replayTimestampStored = false;
+/* Loads what a client stored that kept one position, and the events handled after it, for all types */
+function loadSharedReplay([from, ...handled]: string[]) {
+  for (const type of eventTypes()) {
+    const replay = newReplay(from);
 
-  /* The replay includes the events handled after the timestamp, so a restarted client has to skip them */
-  const handled = [...handledEvents]
-    .filter(([, time]) => time > Date.parse(timestamp))
-    .map(([hash, time]) => `${new Date(time).toISOString()} ${hash}`);
-  const content = [timestamp, ...handled].join('\n');
+    for (const line of handled) {
+      const [time, hash] = line.split(' ');
+      replay.handledEvents.set(hash, Date.parse(time));
+    }
+
+    replays.set(type, replay);
+  }
+}
+
+/* Each line has a time and an event type, with a hash between them when it is of a handled event */
+function loadStoredReplays(lines: string[]) {
+  for (const line of lines) {
+    const fields = line.split(' ');
+    const [time, type] = [fields[0], fields[fields.length - 1]];
+
+    if (fields.length === 2 && !Number.isNaN(Date.parse(time))) {
+      replays.set(type, newReplay(time));
+    }
+    else if (fields.length === 3) {
+      replays.get(type)?.handledEvents.set(fields[1], Date.parse(time));
+    }
+  }
+}
+
+async function storeReplays() {
+  let filehandle: fs.FileHandle | undefined;
+  replaysStored = false;
+
+  /* The positions go first, because a write that is cut short loses the end */
+  const positions = [...replays].map(([type, { from }]) => `${from} ${type}`);
+
+  /* The replay includes the events handled after the position, so a restarted client has to skip them */
+  const handled = [...replays].flatMap(([type, { from, handledEvents }]) => [...handledEvents]
+    .filter(([, time]) => time > Date.parse(from))
+    .map(([hash, time]) => `${new Date(time).toISOString()} ${hash} ${type}`));
+  const content = [...positions, ...handled].join('\n');
 
   try {
-    /* Not emptied first, so that a failed write leaves the stored timestamp as it was */
+    /* Not emptied first, so that a failed write leaves the stored positions as they were */
     filehandle = await fs.open('.replay_timestamp', fs.constants.O_WRONLY | fs.constants.O_CREAT);
     const { size } = await filehandle.stat();
 
     /* Spaces cover the rest of longer content, and are ignored when it is loaded */
     await filehandle.writeFile(content.padEnd(size));
     await filehandle.sync();
-    replayTimestampStored = true;
+    replaysStored = true;
   }
   catch (err) {
     console.error(err);
@@ -323,14 +375,40 @@ async function storeReplayTimestamp(timestamp: string) {
   }
 }
 
-async function subscribe(this: Client) {
-  const events = process.env.EVENTS!.split(',').map(x => x.trim());
-  const from = await loadReplayTimestamp();
+function eventTypes() {
+  return process.env.EVENTS!.split(',').map(x => x.trim()).filter(x => x !== '');
+}
 
-  /* The connection can close while the timestamp is loading */
+async function subscribe(this: Client, exitOnFailure: boolean) {
+  await loadReplays();
+
+  /* The connection can close while the client waits */
   if (this.readyState !== WebSocket.OPEN) {
     return;
   }
+
+  /* One request for each replay position, with every event type that has it */
+  const typesByPosition = new Map<string, Set<string>>();
+
+  for (const type of eventTypes()) {
+    const { from } = replays.get(type)!;
+    typesByPosition.set(from, (typesByPosition.get(from) ?? new Set()).add(type));
+  }
+
+  for (const [from, types] of typesByPosition) {
+    sendSubscription.call(this, [...types], from, exitOnFailure);
+  }
+
+  this.resubscribeTimeout = setTimeout(async () => {
+    /* Events still being handled decide where the replay starts */
+    await eventQueue;
+    await subscribe.call(this, false);
+  }, RESUBSCRIBE_INTERVAL);
+}
+
+/* A failure to subscribe again leaves the subscriptions as they were, so the client goes on without exiting */
+function sendSubscription(this: Client, events: string[], from: string, exitOnFailure: boolean) {
+  const outcome = exitOnFailure ? 'exiting' : 'trying again later';
 
   const request = {
     jsonrpc: "2.0",
@@ -350,19 +428,23 @@ async function subscribe(this: Client) {
       delete this.pendingRequests[request.id];
     },
     failure: (error, id) => {
-      console.log(`Subscription request ${id} failed - exiting`);
+      console.log(`Subscription request ${id} failed - ${outcome}`);
       console.log(error);
 
       delete this.pendingRequests[request.id];
 
-      process.exit(1);
+      if (exitOnFailure) {
+        process.exit(1);
+      }
     },
     timeout: setTimeout(() => {
-      console.log(`Subscription request ${request.id} timed out - exiting`);
+      console.log(`Subscription request ${request.id} timed out - ${outcome}`);
 
       delete this.pendingRequests[request.id];
 
-      process.exit(1);
+      if (exitOnFailure) {
+        process.exit(1);
+      }
     }, 5000)
   };
 

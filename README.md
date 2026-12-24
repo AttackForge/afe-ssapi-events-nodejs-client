@@ -94,6 +94,10 @@ If your client is successfully subscribed to the events, you should see similar 
 
 	Subscribed to the following events: [ 'vulnerability-created', 'vulnerability-updated' ]
 
+After a restart there can be several of these lines, because event types with different replay positions
+are subscribed to separately. The client also subscribes again every hour, so that events resume after your
+access to them was removed and then restored.
+
 Your client is now working and you will see new events output to the terminal as they are 
 pushed from AttackForge.
 
@@ -107,7 +111,7 @@ The client is configured with environment variables:
 | `EVENTS` | Yes | Comma-separated list of the event types to subscribe to |
 | `X_SSAPI_KEY` | Yes | Your Self-Service API key |
 | `PORT` | No | Port to connect to. Defaults to 443. |
-| `FROM` | No | ISO 8601 timestamp to receive past events from, e.g. `2026-01-31T00:00:00.000Z`. Used only when there is no stored replay position. See [Missed events](#missed-events). |
+| `FROM` | No | ISO 8601 timestamp to receive past events from, e.g. `2026-01-31T00:00:00.000Z`. Used only for event types with no stored replay position. See [Missed events](#missed-events). |
 
 Keep your API key out of source control.
 
@@ -153,13 +157,15 @@ live system.
 
 ## Missed events
 
-The client keeps its replay position in a file named `.replay_timestamp`, in the directory you run it from.
-When it reconnects or restarts, it receives the events sent after that position, and skips those it
-remembers handling.
+The client keeps a replay position for each event type in a file named `.replay_timestamp`, in the
+directory you run it from. When it reconnects or restarts, it receives the events of each type sent after
+its position, and skips those it remembers handling.
 
   * On the first start there is no stored position, so the client receives events from `FROM`, or from the
   time it starts when `FROM` is not set.
-  * Once a position is stored, `FROM` is ignored. To use `FROM` again, stop the client and delete the file.
+  * Once a position is stored for an event type, `FROM` is ignored for it. An event type that you add to
+  `EVENTS` later has none, so it starts from `FROM` or the time the client starts. To use `FROM` again for
+  every type, stop the client and delete the file.
   * Keep the file when you move or redeploy the client. In a container, store it on a volume. If it is lost,
   events sent while the client was stopped are missed unless you set `FROM`.
   * Run each copy of the client from its own directory, so that they do not share the file.
@@ -168,8 +174,9 @@ remembers handling.
 
   * **The client exits with "Environment variable ... is undefined":** set the variable it names.
   * **The client exits with "Subscription request ... failed" or "timed out":** the server rejected the
-  subscription, or did not respond within 5 seconds. Check the error printed after a failure, and that you
-  have access to every event in `EVENTS`. The client does not restart itself after it exits, so use a
+  subscription, or did not respond within 5 seconds. When the line ends in "trying again later" instead, the
+  client was already subscribed, and goes on without exiting. Check the error printed after a failure, and
+  that you have access to every event in `EVENTS`. The client does not restart itself after it exits, so use a
   process manager for long-running use.
   * **The client keeps printing connection errors:** it tries again 1 second after each failure. Check
   `HOSTNAME`, `PORT`, your API key and your network access to the tenant.
