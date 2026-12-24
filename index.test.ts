@@ -97,15 +97,9 @@ test('reconnects and replays from the last event', OPTIONS, async (t) => {
 async function start(t: TestContext) {
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
   const https = createServer({ cert: fs.readFileSync(certificate), key: fs.readFileSync(key) });
   const server = new WebSocketServer({ server: https });
-  t.after(() => {
-    server.clients.forEach(socket => socket.terminate());
-    https.close();
-  });
-
   https.listen(0, 'localhost');
   await once(https, 'listening');
 
@@ -123,10 +117,16 @@ async function start(t: TestContext) {
     stdio: ['ignore', 'pipe', 'inherit']
   });
   const exited = once(client, 'exit');
+
+  /* The client goes first: it writes to the directory and reconnects while it runs */
   t.after(async () => {
     signal.removeEventListener('abort', printOutput);
     client.kill();
     await exited;
+
+    server.clients.forEach(socket => socket.terminate());
+    https.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   /* Ends every wait when the test times out or the client exits early */
