@@ -158,8 +158,9 @@ live system.
 ## Missed events
 
 The client keeps a replay position for each event type in a file named `.replay_timestamp`, in the
-directory you run it from. When it reconnects or restarts, it receives the events of each type sent after
-its position, and skips those it remembers handling.
+directory you run it from. The position is ten minutes before the latest event handled, because events do
+not always arrive in the order of their timestamps. When the client reconnects or restarts, it receives the
+events of each type later than its position, and skips those it remembers handling.
 
   * On the first start there is no stored position, so the client receives events from `FROM`, or from the
   time it starts when `FROM` is not set.

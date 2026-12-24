@@ -93,8 +93,8 @@ test('reconnects and replays from the last event', OPTIONS, async (t) => {
   socket.close();
   const { subscription } = await reconnected;
 
-  assert.equal(subscription.params.from, timestampBefore(timestamp));
-  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+  assert.equal(subscription.params.from, overlapBefore(timestamp));
+  assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
 });
 
 test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
@@ -137,7 +137,7 @@ test('saves the timestamp of an event only once it is handled', OPTIONS, async (
   socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
   assert.equal((await reply).id, 'heartbeat-1');
 
-  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+  assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
 });
 
 test('reconnects and replays an event that notification() failed to handle', OPTIONS, async (t) => {
@@ -161,7 +161,7 @@ test('reconnects and replays an event that notification() failed to handle', OPT
   sendEvent(socket, { timestamp: later });
   const { socket: newSocket, subscription } = await reconnected;
 
-  assert.equal(subscription.params.from, timestampBefore(handled));
+  assert.equal(subscription.params.from, overlapBefore(handled));
 
   sendEvent(newSocket, { timestamp: failed });
   sendEvent(newSocket, { timestamp: later });
@@ -187,7 +187,7 @@ test('waits for an event that is still being handled before reconnecting', OPTIO
   socket.terminate();
   await waitForOutput('Waiting for notification() to finish before reconnecting');
 
-  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
+  assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
 });
 
 test('replays from the first start when no event has been handled', OPTIONS, async (t) => {
@@ -214,7 +214,7 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
+  assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
 });
 
 test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
@@ -272,7 +272,7 @@ test('replays from the timestamp as received when notification() changes it', OP
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
+  assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
 });
 
 test('replays from the stored timestamp', OPTIONS, async (t) => {
@@ -288,17 +288,17 @@ test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (
   const { server, signal, directory } = await start(t, { stored, diskFull: true });
   const { socket } = await acceptSubscription(server, signal);
 
-  const timestamp = '2026-01-02T00:00:00.002Z';
+  const timestamp = '2026-01-03T00:00:00.002Z';
   sendEvent(socket, { timestamp });
 
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
+  assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), stored);
 });
 
-test('replays failed and waiting events that are not later than the last handled one', OPTIONS, async (t) => {
+test('replays failed and waiting events that are not later than the replay position', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     integration: `
       if (params.fail) {
@@ -311,7 +311,7 @@ test('replays failed and waiting events that are not later than the last handled
 
   const handled = { timestamp: '2026-01-02T00:00:00.005Z', name: 'handled' };
   const failed = { timestamp: '2026-01-02T00:00:00.005Z', name: 'failed' };
-  const waiting = { timestamp: '2026-01-02T00:00:00.003Z', name: 'waiting' };
+  const waiting = { timestamp: '2026-01-01T23:00:00.003Z', name: 'waiting' };
 
   const reconnected = acceptSubscription(server, signal);
   sendEvent(socket, handled);
@@ -320,7 +320,7 @@ test('replays failed and waiting events that are not later than the last handled
   const { socket: newSocket, subscription } = await reconnected;
 
   /* The server replays only events later than from */
-  assert.equal(subscription.params.from, '2026-01-02T00:00:00.002Z');
+  assert.equal(subscription.params.from, '2026-01-01T23:00:00.002Z');
 
   sendEvent(newSocket, waiting);
   sendEvent(newSocket, handled);
@@ -454,7 +454,7 @@ test('stores the timestamp when only the file itself can be written', OPTIONS, a
     socket.close();
     await reconnected;
 
-    assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+    assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
   }
   finally {
     fs.chmodSync(directory, 0o755);
@@ -472,7 +472,7 @@ test('stores a timestamp when the stored content is longer', OPTIONS, async (t) 
   socket.close();
   await reconnected;
 
-  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+  assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
 });
 
 /* A first write that fails leaves the file empty */
@@ -498,7 +498,7 @@ test('stores the timestamp in the file that a symbolic link points to', OPTIONS,
   socket.close();
   await reconnected;
 
-  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+  assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
   assert.equal(fs.existsSync(target), true);
 });
 
@@ -612,7 +612,7 @@ test('replays each event type from its own position', OPTIONS, async (t) => {
   const { socket: newSocket, subscriptions } = await reconnected;
 
   const expected = [
-    { events: ['vulnerability-created'], from: timestampBefore(timestamp) },
+    { events: ['vulnerability-created'], from: overlapBefore(timestamp) },
     { events: ['vulnerability-updated'], from: FROM }
   ];
   assert.deepEqual(await waitForSubscriptions(newSocket, subscriptions, 2, signal), expected);
@@ -640,7 +640,7 @@ test('subscribes again at an interval, and skips the handled events in the repla
 
   /* The first request had both event types */
   const [, created, updated] = await waitForSubscriptions(socket, subscriptions, 3, signal);
-  assert.deepEqual(created, { events: ['vulnerability-created'], from: timestampBefore(handled.timestamp) });
+  assert.deepEqual(created, { events: ['vulnerability-created'], from: overlapBefore(handled.timestamp) });
   assert.deepEqual(updated, { events: ['vulnerability-updated'], from: FROM });
 
   /* Published earlier, after access to its type was restored */
@@ -696,6 +696,46 @@ test('replays an event type without a stored position from FROM', OPTIONS, async
     { events: ['vulnerability-created'], from: stored },
     { events: ['vulnerability-updated'], from: FROM }
   ]);
+});
+
+test('receives an event that is published late after a reconnect and after a restart', OPTIONS, async (t) => {
+  const integration = `console.log('handled:', params.name);`;
+  const first = { timestamp: '2026-01-02T00:00:00.000Z', name: 'first' };
+  const late = { timestamp: '2026-01-02T00:05:00.000Z', name: 'late' };
+  const later = { timestamp: '2026-01-02T00:05:30.000Z', name: 'later' };
+  const latest = { timestamp: '2026-01-02T00:09:00.000Z', name: 'latest' };
+
+  /* Fewer than the replay includes, all of which the client has to remember */
+  const { server, signal, directory, waitForOutput } = await start(t, { integration, maxHandledEvents: 1 });
+  const { socket } = await acceptSubscription(server, signal);
+
+  let reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, first);
+  sendEvent(socket, latest);
+  socket.close();
+  const { socket: newSocket, subscription } = await reconnected;
+
+  assert.equal(subscription.params.from, overlapBefore(latest.timestamp));
+
+  reconnected = acceptSubscription(server, signal);
+  replayEvents(newSocket, [first, late, latest], subscription.params.from);
+  newSocket.close();
+  const { subscription: afterLate } = await reconnected;
+
+  assert.deepEqual((await waitForOutput('handled: late')).match(/(?<=handled: ).*/g), ['first', 'latest', 'late']);
+
+  /* An earlier event does not move the replay back */
+  assert.equal(afterLate.params.from, overlapBefore(latest.timestamp));
+
+  const stored = fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8');
+  const second = await start(t, { integration, stored });
+  const restarted = await acceptSubscription(second.server, second.signal);
+
+  replayEvents(restarted.socket, [first, late, later, latest], restarted.subscription.params.from);
+  sendEvent(restarted.socket, { timestamp: '2026-01-02T00:09:01.000Z', name: 'last' });
+  const output = await second.waitForOutput('handled: last');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['later', 'last']);
 });
 
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
@@ -852,9 +892,9 @@ function replayEvents(socket: WebSocket, events: { timestamp: string }[], from: 
     .forEach(event => sendEvent(socket, event));
 }
 
-/* The client replays from 1 ms before the last event, because the server replays only later events */
-function timestampBefore(timestamp: string) {
-  return new Date(Date.parse(timestamp) - 1).toISOString();
+/* The client replays from ten minutes before the latest event it handled */
+function overlapBefore(timestamp: string) {
+  return new Date(Date.parse(timestamp) - 600000).toISOString();
 }
 
 /* The position of vulnerability-created, which is first in the file */
