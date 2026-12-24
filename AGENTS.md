@@ -51,17 +51,19 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws,
   the wait doubles with each further failure of the same event, up to 1 minute.
-- **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
-  event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
-  `.replay_timestamp` in the working directory, which is read only when the client starts. The file
-  is overwritten in place, never emptied first, so a failed write keeps the timestamp it holds. With
-  no stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which
-  is stored when the first event arrives. The server replays only events later than `from`, so an
-  event that is not later than the replay position first moves it to 1 ms before that event. Events
-  already handled are then sent again: the client skips those it remembers, which are the last 1000
-  it handled since it started and any not earlier than the event handled last. If `notification()`
-  throws, the client drops the connection and reconnects, so the event is replayed until it
-  succeeds.
+- **Replay:** events are handled one at a time, in order. The server replays only events later than
+  `from`, and several events can have the same timestamp. So once `notification()` has succeeded, the
+  replay position becomes 1 ms before the event's `params.timestamp`, and is sent as `from` on the
+  next subscribe. An event that is not later than the replay position first moves it to 1 ms before
+  that event. Events already handled are then sent again: the client skips those it remembers, which
+  are the last 1000 it handled and any not earlier than the event handled last. If `notification()`
+  throws, the client drops the connection and reconnects, so the event is replayed until it succeeds.
+- **Stored position:** `.replay_timestamp` in the working directory holds the replay position on its
+  first line, then a hash of each remembered event later than it, one per line, so that a restarted
+  client skips those too. It is read only when the client starts. A file with only a timestamp is
+  valid. The file is overwritten in place, never emptied first, so a failed write keeps the
+  timestamp it holds. With no stored timestamp, the replay starts from `FROM` or else the time of the
+  first subscribe, which is stored when the first event arrives.
 
 ## Conventions
 

@@ -91,8 +91,8 @@ test('reconnects and replays from the last event', OPTIONS, async (t) => {
   socket.close();
   const { subscription } = await reconnected;
 
-  assert.equal(subscription.params.from, timestamp);
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+  assert.equal(subscription.params.from, timestampBefore(timestamp));
+  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
 });
 
 test('keeps running when the connection drops while subscribing', OPTIONS, async (t) => {
@@ -135,7 +135,7 @@ test('saves the timestamp of an event only once it is handled', OPTIONS, async (
   socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
   assert.equal((await reply).id, 'heartbeat-1');
 
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
 });
 
 test('reconnects and replays an event that notification() failed to handle', OPTIONS, async (t) => {
@@ -159,7 +159,7 @@ test('reconnects and replays an event that notification() failed to handle', OPT
   sendEvent(socket, { timestamp: later });
   const { socket: newSocket, subscription } = await reconnected;
 
-  assert.equal(subscription.params.from, handled);
+  assert.equal(subscription.params.from, timestampBefore(handled));
 
   sendEvent(newSocket, { timestamp: failed });
   sendEvent(newSocket, { timestamp: later });
@@ -185,7 +185,7 @@ test('waits for an event that is still being handled before reconnecting', OPTIO
   socket.terminate();
   await waitForOutput('Waiting for notification() to finish before reconnecting');
 
-  assert.equal((await reconnected).subscription.params.from, timestamp);
+  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
 });
 
 test('replays from the first start when no event has been handled', OPTIONS, async (t) => {
@@ -212,7 +212,7 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestamp);
+  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
 });
 
 test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
@@ -270,7 +270,7 @@ test('replays from the timestamp as received when notification() changes it', OP
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestamp);
+  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
 });
 
 test('replays from the stored timestamp', OPTIONS, async (t) => {
@@ -292,7 +292,7 @@ test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (
   const reconnected = acceptSubscription(server, signal);
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, timestamp);
+  assert.equal((await reconnected).subscription.params.from, timestampBefore(timestamp));
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), stored);
 });
 
@@ -452,15 +452,15 @@ test('stores the timestamp when only the file itself can be written', OPTIONS, a
     socket.close();
     await reconnected;
 
-    assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+    assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
   }
   finally {
     fs.chmodSync(directory, 0o755);
   }
 });
 
-test('stores a timestamp that is shorter than the stored one', OPTIONS, async (t) => {
-  const { server, signal, directory } = await start(t, { stored: '2026-01-01T10:00:00.000+10:00' });
+test('stores a timestamp when the stored content is longer', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { stored: `${FROM}\n${'x'.repeat(200)}` });
   const { socket } = await acceptSubscription(server, signal);
 
   const timestamp = '2026-01-02T00:00:00.001Z';
@@ -470,7 +470,7 @@ test('stores a timestamp that is shorter than the stored one', OPTIONS, async (t
   socket.close();
   await reconnected;
 
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').trim(), timestamp);
+  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
 });
 
 /* A first write that fails leaves the file empty */
@@ -496,7 +496,53 @@ test('stores the timestamp in the file that a symbolic link points to', OPTIONS,
   socket.close();
   await reconnected;
 
-  assert.equal(fs.readFileSync(target, 'utf8'), timestamp);
+  assert.equal(storedTimestamp(directory), timestampBefore(timestamp));
+  assert.equal(fs.existsSync(target), true);
+});
+
+test('receives the other events with the timestamp of the last one after a reconnect', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `console.log('handled:', params.name);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  const events = ['1', '2', '3'].map(name => ({ timestamp, name }));
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, events[0]);
+  socket.close();
+  const { socket: newSocket, subscription } = await reconnected;
+
+  replayEvents(newSocket, events, subscription.params.from);
+  const output = await waitForOutput('handled: 3');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['1', '2', '3']);
+});
+
+test('receives the other events with the timestamp of the last one after a restart', OPTIONS, async (t) => {
+  const integration = `console.log('handled:', params.name);`;
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  const events = ['1', '2', '3', '4'].map(name => ({ timestamp, name }));
+
+  const first = await start(t, { integration });
+  const { socket } = await acceptSubscription(first.server, first.signal);
+
+  /* The client stores the timestamp before it reconnects */
+  const reconnected = acceptSubscription(first.server, first.signal);
+  sendEvent(socket, events[0]);
+  sendEvent(socket, events[1]);
+  socket.close();
+  await reconnected;
+
+  const stored = fs.readFileSync(path.join(first.directory, '.replay_timestamp'), 'utf8');
+  const second = await start(t, { integration, stored });
+  const { socket: newSocket, subscription } = await acceptSubscription(second.server, second.signal);
+
+  replayEvents(newSocket, events, subscription.params.from);
+  const output = await second.waitForOutput('handled: 4');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['3', '4']);
 });
 
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
@@ -643,4 +689,21 @@ async function nextMessage(socket: WebSocket, signal: AbortSignal) {
 
 function sendEvent(socket: WebSocket, params: object) {
   socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'vulnerability-created', params }));
+}
+
+/* Sends the events that the server would replay, which are only those later than from */
+function replayEvents(socket: WebSocket, events: { timestamp: string }[], from: string) {
+  events
+    .filter(({ timestamp }) => Date.parse(timestamp) > Date.parse(from))
+    .forEach(event => sendEvent(socket, event));
+}
+
+/* The client replays from 1 ms before the last event, because the server replays only later events */
+function timestampBefore(timestamp: string) {
+  return new Date(Date.parse(timestamp) - 1).toISOString();
+}
+
+/* Hashes of handled events follow the timestamp in the file, each on its own line */
+function storedTimestamp(directory: string) {
+  return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').split('\n')[0].trim();
 }
