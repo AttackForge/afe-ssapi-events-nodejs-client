@@ -72,7 +72,7 @@ const EARLY_REPLY_INTERVAL = 10000;
 /* How long connecting can take before the client tries again */
 const CONNECT_TIMEOUT = 30000;
 
-/* How long a subscribe request can go without an answer before the client connects again */
+/* How long a subscribe request can go without an answer before the client checks that none is on its way */
 const SUBSCRIBE_TIMEOUT = 30000;
 
 /* Errors that can pass: an internal error, a server error, and no access to any event. Others mean that the */
@@ -164,6 +164,15 @@ async function connect() {
     socket.on('data', () => {
       heartbeat.call(ws);
     });
+  });
+
+  /* The reply to the ping sent when a subscribe request timed out. An answer sent before it would have arrived. */
+  ws.on('pong', function(data) {
+    const id = data.toString();
+
+    if (id in (ws.pendingRequests ?? {})) {
+      dropConnection.call(ws, `Subscription request ${id} timed out - reconnecting`);
+    }
   });
 
   ws.on('unexpected-response', function(_request, { statusCode }) {
@@ -660,8 +669,10 @@ function sendSubscription(this: Client, events: string[], from: string, attempt 
       }, delay);
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
+    /* But the answer waits behind the events sent before it, which can take longer on a slow link. The reply to a */
+    /* ping waits behind the answer, so the client drops the connection only when that arrives first. */
     timeout: setTimeout(() => {
-      dropConnection.call(this, `Subscription request ${request.id} timed out - reconnecting`);
+      this.ping(request.id);
     }, SUBSCRIBE_TIMEOUT)
   };
 
