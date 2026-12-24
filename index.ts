@@ -159,6 +159,9 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       await storeReplayTimestamp(replayTimestamp);
     }
 
+    /* Read first, because the integration code can change params */
+    const timestamp = params?.timestamp;
+
     try {
       await notification.call(this, method, params);
     }
@@ -171,9 +174,9 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       return;
     }
 
-    if (params && params.timestamp) {
-      replayTimestamp = params.timestamp;
-      await storeReplayTimestamp(params.timestamp);
+    if (timestamp) {
+      replayTimestamp = timestamp;
+      await storeReplayTimestamp(timestamp);
     }
   });
 }
