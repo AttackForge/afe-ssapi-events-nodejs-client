@@ -24,6 +24,9 @@ type Client = WebSocket & {
 /* Events are handled one at a time, in the order they arrive */
 let eventQueue = Promise.resolve();
 
+/* Where the replay starts on the next subscribe. The stored copy is read only when the client starts. */
+let replayTimestamp: string | undefined;
+
 /* Where the replay starts without a stored timestamp or FROM. Unset once it is stored. */
 let startTimestamp: string | undefined;
 
@@ -170,6 +173,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     if (params && params.timestamp) {
+      replayTimestamp = params.timestamp;
       await storeReplayTimestamp(params.timestamp);
     }
   });
@@ -184,6 +188,10 @@ async function heartbeat(this: Client) {
 }
 
 async function loadReplayTimestamp() {
+  if (replayTimestamp !== undefined) {
+    return replayTimestamp;
+  }
+
   let filehandle: fs.FileHandle | undefined;
   let timestamp = new Date().toISOString();
 
@@ -197,7 +205,7 @@ async function loadReplayTimestamp() {
     }
     else {
       console.log('Invalid timestamp stored in ".replay_timestamp"');
-      timestamp = startTimestamp ??= timestamp;
+      startTimestamp = timestamp;
     }
   }
   catch {
@@ -206,7 +214,7 @@ async function loadReplayTimestamp() {
       timestamp = process.env.FROM;
     }
     else {
-      timestamp = startTimestamp ??= timestamp;
+      startTimestamp = timestamp;
     }
   }
   finally {
@@ -214,6 +222,7 @@ async function loadReplayTimestamp() {
       await filehandle.close();
     }
 
+    replayTimestamp = timestamp;
     return timestamp;
   }
 }
