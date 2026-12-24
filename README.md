@@ -109,6 +109,10 @@ client reconnects and receives that event again, and later events wait until it 
 that cannot be handled, catch the error. The same event can arrive more than once, for example when the
 client stops while handling it.
 
+The client does not limit how long notification() can take. While it runs, no other event is handled, and
+the client does not reconnect if the connection drops. Set a time limit on any request your code makes, so
+that one without a response throws an error instead of blocking the client.
+
 The client is written in TypeScript. NodeJS runs index.ts directly, so there is no build step: save your
 changes and run the client again. NodeJS does not check types. To check them, run:
 
