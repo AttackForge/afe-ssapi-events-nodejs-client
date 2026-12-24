@@ -786,6 +786,37 @@ test('does not store again when it skips a handled event', OPTIONS, async (t) =>
   assert.equal(fs.existsSync(file), false);
 });
 
+test('exits when EVENTS has no event types', OPTIONS, async (t) => {
+  const { signal } = await start(t, { events: ' , ' });
+
+  if (!signal.aborted) {
+    await once(signal, 'abort');
+  }
+
+  assert.equal(signal.reason.message, 'The client exited with code 1');
+});
+
+test('handles an event with an invalid timestamp without moving the replay position', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `console.log('handled:', params.name);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: 'invalid', name: 'invalid' });
+  await waitForOutput('handled: invalid');
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, FROM);
+});
+
+test('replays from FROM when the stored content is invalid', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { stored: 'invalid' });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  assert.equal(subscription.params.from, FROM);
+});
+
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
 async function start(t: TestContext, options: {
@@ -794,9 +825,14 @@ async function start(t: TestContext, options: {
   stored?: string,
   diskFull?: boolean,
   maxHandledEvents?: number,
-  resubscribeInterval?: number
+  resubscribeInterval?: number,
+  events?: string
 } = {}) {
-  const { integration, from, stored, diskFull, maxHandledEvents, resubscribeInterval } = { from: FROM, ...options };
+  const { integration, from, stored, diskFull, maxHandledEvents, resubscribeInterval, events } = {
+    from: FROM,
+    events: 'vulnerability-created, vulnerability-updated',
+    ...options
+  };
 
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
@@ -824,7 +860,7 @@ async function start(t: TestContext, options: {
       NODE_EXTRA_CA_CERTS: certificate,
       HOSTNAME: 'localhost',
       PORT: String((https.address() as AddressInfo).port),
-      EVENTS: 'vulnerability-created, vulnerability-updated',
+      EVENTS: events,
       X_SSAPI_KEY: API_KEY,
       FROM: from
     },
