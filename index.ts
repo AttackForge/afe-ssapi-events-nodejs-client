@@ -266,25 +266,30 @@ async function loadReplayTimestamp() {
 }
 
 async function storeReplayTimestamp(timestamp: string) {
-  let filehandle: fs.FileHandle | undefined;
   replayTimestampStored = false;
 
   try {
-    /* Written to another file first, so that a failed write leaves the stored timestamp as it was */
-    filehandle = await fs.open('.replay_timestamp.tmp', 'w');
-    await filehandle.writeFile(timestamp);
-    await filehandle.sync();
-    await filehandle.close();
-    filehandle = undefined;
+    /* The file can be a symbolic link, and does not exist before the first event */
+    const file = await fs.realpath('.replay_timestamp').catch(() => '.replay_timestamp');
 
-    await fs.rename('.replay_timestamp.tmp', '.replay_timestamp');
+    try {
+      /* Written to another file first, so that a failed write leaves the stored timestamp as it was */
+      await fs.writeFile(`${file}.tmp`, timestamp, { flush: true });
+      await fs.rename(`${file}.tmp`, file);
+    }
+    catch (err) {
+      /* The file cannot be replaced when it is mounted into a container or its directory is read-only */
+      if (!['EACCES', 'EBUSY', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException).code ?? '')) {
+        throw err;
+      }
+
+      await fs.writeFile(file, timestamp, { flush: true });
+    }
+
     replayTimestampStored = true;
   }
   catch (err) {
     console.error(err);
-  }
-  finally {
-    await filehandle?.close();
   }
 }
 
