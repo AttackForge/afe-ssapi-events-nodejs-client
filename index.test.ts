@@ -653,6 +653,22 @@ test('subscribes again at an interval, and skips the handled events in the repla
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created 1', 'vulnerability-updated 2']);
 });
 
+test('subscribes again only once events stop arriving', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, { resubscribeInterval: 500, integration: '' });
+  const { socket, subscriptions } = await acceptSubscription(server, signal);
+
+  /* A replay that is still arriving when the interval ends */
+  const timestamps = ['02', '03', '04', '05', '06', '07', '08', '09'].map(day => `2026-01-${day}T00:00:00.000Z`);
+
+  for (const timestamp of timestamps) {
+    sendEvent(socket, { timestamp });
+    await setTimeout(200);
+  }
+
+  const [, created] = await waitForSubscriptions(socket, subscriptions, 2, signal);
+  assert.deepEqual(created, { events: ['vulnerability-created'], from: overlapBefore(timestamps[7]) });
+});
+
 test('keeps running when subscribing again fails', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, { resubscribeInterval: 500, integration: '' });
   const [socket] = await once(server, 'connection', { signal });

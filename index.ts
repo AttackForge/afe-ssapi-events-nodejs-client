@@ -50,6 +50,9 @@ const MAX_HANDLED_EVENTS = 1000;
 /* Subscribing again restores event types that the server stopped sending while access to them was lost */
 const RESUBSCRIBE_INTERVAL = 3600000;
 
+/* How long no event may arrive before subscribing again */
+const RESUBSCRIBE_QUIET_TIME = 1000;
+
 /* Failures of the event that failed last. Each one doubles the wait before the event is replayed. */
 let failures = 0;
 let failedEvent: string | undefined;
@@ -424,8 +427,16 @@ async function subscribe(this: Client, exitOnFailure: boolean) {
   }
 
   this.resubscribeTimeout = setTimeout(async () => {
-    /* Events still being handled decide where the replay starts */
-    await eventQueue;
+    let handled;
+
+    /* Not while events keep arriving, as in a long replay. The server would send those later than the */
+    /* position again, and the client can have forgotten them by then. */
+    do {
+      handled = eventQueue;
+      await handled;
+      await sleep(RESUBSCRIBE_QUIET_TIME);
+    } while (handled !== eventQueue);
+
     await subscribe.call(this, false);
   }, RESUBSCRIBE_INTERVAL);
 }

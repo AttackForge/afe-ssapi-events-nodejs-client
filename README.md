@@ -95,8 +95,8 @@ If your client is successfully subscribed to the events, you should see similar 
 	Subscribed to the following events: [ 'vulnerability-created', 'vulnerability-updated' ]
 
 After a restart there can be several of these lines, because event types with different replay positions
-are subscribed to separately. The client also subscribes again every hour, so that events resume after your
-access to them was removed and then restored.
+are subscribed to separately. The client also subscribes again every hour, once no event has arrived for a
+second, so that events resume after your access to them was removed and then restored.
 
 Your client is now working and you will see new events output to the terminal as they are 
 pushed from AttackForge.
