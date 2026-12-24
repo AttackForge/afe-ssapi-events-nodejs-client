@@ -9,11 +9,13 @@ modify. This repository is public: never commit API keys, tenant hostnames or ev
 ```sh
 npm install
 HOSTNAME="<tenant host>" EVENTS="vulnerability-created,vulnerability-updated" X_SSAPI_KEY="<key>" node .
+npm run typecheck
 ```
 
-There are no tests, linter or build step. `node --check index.js` checks syntax only; checking
-behaviour needs a tenant and an API key, or a local mock WebSocket server using TLS (the client
-always connects with `wss://`).
+Needs Node 22.18 or later, which runs `index.ts` directly by stripping its types. There are no tests,
+linter or build step. `npm run typecheck` runs `tsc`, which only checks types; checking behaviour
+needs a tenant and an API key, or a local mock WebSocket server using TLS (the client always connects
+with `wss://`).
 
 ## Configuration
 
@@ -29,8 +31,8 @@ All configuration is through environment variables:
 
 ## How it works
 
-Everything is in `index.js` (CommonJS, with `ws` as the only dependency). It speaks JSON-RPC 2.0
-over a WebSocket to `/api/ss/events`:
+Everything is in `index.ts` (an ES module, with `ws` as the only runtime dependency). It speaks
+JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 
 - **Subscribe:** on open, the client sends a `subscribe` request with `events` and `from`. It exits
   with code 1 if the request fails or gets no response within 5 seconds.
@@ -48,6 +50,8 @@ over a WebSocket to `/api/ss/events`:
   customers to look for them.
 - Connection state (`pendingRequests`, `heartbeatTimeout`) lives on the WebSocket instance. Helpers
   reach it through `this`, so call them with `.call(this)` and do not make them arrow functions.
+- Use only TypeScript syntax that Node can strip: no enums, namespaces or parameter properties.
+  `erasableSyntaxOnly` in `tsconfig.json` enforces this.
 - Avoid adding dependencies.
 - `.replay_timestamp` is runtime state. Do not commit it. Deleting it changes where replay starts.
 - When changing configuration or setup steps, update `README.md` too.
