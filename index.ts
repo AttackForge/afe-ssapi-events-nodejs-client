@@ -322,6 +322,11 @@ async function loadReplays() {
 
   const missing = eventTypes().filter(type => !replays.has(type));
 
+  /* Also a type added to EVENTS after the others were stored */
+  if (missing.length > 0 && replays.size > 0) {
+    console.log('No valid timestamp stored for:', missing);
+  }
+
   if (missing.length > 0) {
     const start = process.env.FROM || new Date().toISOString();
 

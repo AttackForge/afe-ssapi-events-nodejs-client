@@ -719,6 +719,15 @@ test('replays an event type without a stored position from FROM', OPTIONS, async
   ]);
 });
 
+test('names the event types whose stored position is damaged', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-02T00:0 vulnerability-updated'
+  });
+  await acceptSubscription(server, signal);
+
+  await waitForOutput(`No valid timestamp stored for: [ 'vulnerability-updated' ]`);
+});
+
 test('receives an event that is published late after a reconnect and after a restart', OPTIONS, async (t) => {
   const integration = `console.log('handled:', params.name);`;
   const first = { timestamp: '2026-01-02T00:00:00.000Z', name: 'first' };
