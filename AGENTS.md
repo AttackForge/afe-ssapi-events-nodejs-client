@@ -49,11 +49,13 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   or `-32001` is sent again on the same connection, after 1 second and then twice as long after each
   further refusal, up to 1 minute. Without an answer in 30 seconds, the client drops the connection and
   reconnects, with the same waits. Any other error means that the request itself is wrong, so the client
-  exits with code 1. It handles no event before every request is answered. The server replays each
-  request separately, so events keep their order within a type but not between types with different
-  positions. The type of an event that `notification()` failed to handle twice is asked for last until
-  the event succeeds, because it can depend on one of another type. One failure can be temporary, and
-  does not change the order.
+  exits with code 1. It handles no event before every request is answered. The server sends the replay of
+  the first request by itself, then those of the others merged in the order of their timestamps, so
+  events keep their order within a type but not always between types with different positions. The type
+  of an event that `notification()` failed to handle twice gets a request of its own at the end until the
+  event succeeds, because it can depend on one of another type. After each further failure, another of
+  the other requests goes first, so that each is replayed before the event. One failure can be temporary,
+  and does not change the order.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
