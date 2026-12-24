@@ -171,6 +171,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
     /* Read first, because the integration code can change params */
     const timestamp = params?.timestamp;
+
+    /* The server replays an event as it first sent it, so the hash is the same */
     const hash = createHash('sha256').update(JSON.stringify([method, params])).digest('base64');
 
     /* The server replays only events later than the replay position, so move it to before this one */
