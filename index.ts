@@ -27,7 +27,7 @@ let eventQueue = Promise.resolve();
 /* Where the replay starts on the next subscribe. The stored copy is read only when the client starts. */
 let replayTimestamp: string | undefined;
 
-/* Where the replay starts without a stored timestamp or FROM. Unset once it is stored. */
+/* Where the replay started when no timestamp was stored. Unset once it is stored. */
 let startTimestamp: string | undefined;
 
 async function notification(method: string, params: EventParams) {
@@ -197,10 +197,10 @@ async function loadReplayTimestamp() {
 
   try {
     filehandle = await fs.open('.replay_timestamp', 'r');
-    const result = await filehandle.read(Buffer.alloc(24), 0, 24, 0);
+    const stored = (await filehandle.readFile('utf8')).trim();
 
-    if (result.bytesRead === 24) {
-      timestamp = result.buffer.toString();
+    if (!Number.isNaN(Date.parse(stored))) {
+      timestamp = stored;
       console.log('Loaded replay timestamp from storage:', timestamp);
     }
     else {
@@ -213,9 +213,8 @@ async function loadReplayTimestamp() {
       console.log('Loaded replay timestamp from environment:', process.env.FROM);
       timestamp = process.env.FROM;
     }
-    else {
-      startTimestamp = timestamp;
-    }
+
+    startTimestamp = timestamp;
   }
   finally {
     if (filehandle !== undefined) {
@@ -232,7 +231,7 @@ async function storeReplayTimestamp(timestamp: string) {
 
   try {
     filehandle = await fs.open('.replay_timestamp', 'w');
-    await filehandle.write(Buffer.from(timestamp), 0, 24, 0);
+    await filehandle.writeFile(timestamp);
   }
   catch (err) {
     console.error(err);

@@ -53,9 +53,9 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
   event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
   `.replay_timestamp` in the working directory, which is read only when the client starts. With no
-  stored timestamp and no `FROM`, the time of the first subscribe is used, and is stored when the
-  first event arrives. If `notification()` throws, the client drops the connection and reconnects,
-  so the event is replayed until it succeeds.
+  stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which is
+  stored when the first event arrives. If `notification()` throws, the client drops the connection
+  and reconnects, so the event is replayed until it succeeds.
 
 ## Conventions
 
