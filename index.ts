@@ -18,7 +18,11 @@ type PendingRequest = {
 type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
+  eventFailed?: boolean;
 };
+
+/* Events are handled one at a time, in the order they arrive */
+let eventQueue = Promise.resolve();
 
 async function notification(method: string, params: EventParams) {
   console.log('method:', method);
@@ -74,7 +78,9 @@ async function connect() {
       clearTimeout(pendingRequest.timeout);
     }
 
-    setTimeout(() => {
+    setTimeout(async () => {
+      /* Events still being handled decide where the replay starts */
+      await eventQueue;
       connect();
     }, 1000)
   });
@@ -85,11 +91,7 @@ async function connect() {
 
       if (payload.jsonrpc === '2.0') {
         if ('method' in payload && !('id' in payload)) {
-          if (payload.params && payload.params.timestamp) {
-            storeReplayTimestamp(payload.params.timestamp);
-          }
-
-          await notification.call(ws, payload.method, payload.params);
+          queueEvent.call(ws, payload.method, payload.params);
         }
         else if ('method' in payload && 'id' in payload) {
           if (payload.method === 'heartbeat') {
@@ -133,6 +135,31 @@ async function connect() {
   });
 }
 
+function queueEvent(this: Client, method: string, params: EventParams) {
+  eventQueue = eventQueue.then(async () => {
+    /* An earlier event failed, so this one is replayed after it */
+    if (this.eventFailed) {
+      return;
+    }
+
+    try {
+      await notification.call(this, method, params);
+    }
+    catch (err) {
+      console.error('error handling event - reconnecting to replay it');
+      console.error(err);
+
+      this.eventFailed = true;
+      this.terminate();
+      return;
+    }
+
+    if (params && params.timestamp) {
+      await storeReplayTimestamp(params.timestamp);
+    }
+  });
+}
+
 async function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
@@ -155,12 +182,17 @@ async function loadReplayTimestamp() {
     }
     else {
       console.log('Invalid timestamp stored in ".replay_timestamp"');
+      await storeReplayTimestamp(timestamp);
     }
   }
   catch {
     if (process.env.FROM) {
       console.log('Loaded replay timestamp from environment:', process.env.FROM);
       timestamp = process.env.FROM;
+    }
+    else {
+      /* Replay starts here until an event has been handled */
+      await storeReplayTimestamp(timestamp);
     }
   }
   finally {

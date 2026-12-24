@@ -24,7 +24,8 @@ Behaviour the mock does not cover needs a tenant and an API key to check.
 The tests send made-up events to the real `notification()`, so in a copy with integration code they
 run that code: do not run them where it would act on a live system. The client gets only the
 environment variables the tests set, not those of the shell. The event test relies on
-`notification()` printing the event.
+`notification()` printing the event. The tests that need an event to fail or take long run a copy of
+`index.ts` with their own code as the body of `notification()`.
 
 ## Configuration
 
@@ -49,9 +50,11 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second.
-- **Replay:** each event's `params.timestamp` is written to `.replay_timestamp` in the working
-  directory, and is sent as `from` on the next subscribe. It is stored before `notification()`
-  runs, so an event whose handler fails is not guaranteed to be replayed.
+- **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
+  event's `params.timestamp` is written to `.replay_timestamp` in the working directory, and is sent
+  as `from` on the next subscribe. With no stored timestamp and no `FROM`, the time of the first
+  subscribe is stored. If `notification()` throws, the client drops the connection and reconnects,
+  so the event is replayed until it succeeds.
 
 ## Conventions
 
