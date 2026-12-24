@@ -235,7 +235,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     if (!Number.isNaN(time)) {
-      /* Never moves back here, because the events before the position can be forgotten */
+      /* The server holds back new events until a replay ends, so this does not pass events still to be replayed. */
+      /* Never moves back here, because the events before the position can be forgotten. */
       if (time - REPLAY_OVERLAP > Date.parse(replay.from)) {
         replay.from = new Date(time - REPLAY_OVERLAP).toISOString();
         replaysStored = false;
