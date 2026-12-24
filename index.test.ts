@@ -448,7 +448,7 @@ test('replays a failed event that is earlier than the first start', OPTIONS, asy
   sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z' });
 
   /* The server replays only events later than from */
-  const from = '2026-01-02T00:00:00.001Z';
+  const from = overlapBefore('2026-01-02T00:00:00.002Z');
   assert.equal((await reconnected).subscription.params.from, from);
   assert.equal(storedTimestamp(directory), from);
 });
@@ -806,8 +806,8 @@ test('moves a starting position that is later than the first event', OPTIONS, as
   sendEvent(socket, { timestamp: '2026-01-02T00:02:00.000Z' });
   socket.close();
 
-  assert.equal((await reconnected).subscription.params.from, '2026-01-02T00:00:59.999Z');
-  assert.equal(storedTimestamp(directory), '2026-01-02T00:00:59.999Z');
+  assert.equal((await reconnected).subscription.params.from, overlapBefore('2026-01-02T00:02:00.000Z'));
+  assert.equal(storedTimestamp(directory), overlapBefore('2026-01-02T00:02:00.000Z'));
 });
 
 test('does not move the replay position past the present time', OPTIONS, async (t) => {
