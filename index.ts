@@ -260,6 +260,7 @@ function newReplay(from: string): Replay {
 }
 
 function rememberEvent({ from, handledEvents }: Replay, hash: string, time: number) {
+  const position = Date.parse(from);
   handledEvents.set(hash, time);
 
   /* Forgets the oldest first, but none that is still to come in a replay */
@@ -268,7 +269,7 @@ function rememberEvent({ from, handledEvents }: Replay, hash: string, time: numb
       break;
     }
 
-    if (!(handledTime > Date.parse(from))) {
+    if (!(handledTime > position)) {
       handledEvents.delete(handledHash);
     }
   }
@@ -363,9 +364,13 @@ async function storeReplays() {
   const positions = [...replays].map(([type, { from }]) => `${from} ${type}`);
 
   /* The replay includes the events handled after the position, so a restarted client has to skip them */
-  const handled = [...replays].flatMap(([type, { from, handledEvents }]) => [...handledEvents]
-    .filter(([, time]) => time > Date.parse(from))
-    .map(([hash, time]) => `${new Date(time).toISOString()} ${hash} ${type}`));
+  const handled = [...replays].flatMap(([type, { from, handledEvents }]) => {
+    const position = Date.parse(from);
+
+    return [...handledEvents]
+      .filter(([, time]) => time > position)
+      .map(([hash, time]) => `${new Date(time).toISOString()} ${hash} ${type}`);
+  });
   const content = [...positions, ...handled].join('\n');
 
   try {
