@@ -391,14 +391,17 @@ test('waits longer after each failure of the same event', OPTIONS, async (t) => 
     return performance.now() - started;
   }
 
+  /* Two events that take turns to fail, as when events of two types fail and each is then asked for last */
   await failEvent('first');
+  await failEvent('second');
 
   /* Another event that succeeds does not shorten the wait */
   sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
-  assert.ok(await failEvent('first') >= 1900);
+  const wait = await failEvent('first');
+  assert.ok(wait >= 1900);
 
   /* Would be 4 seconds if the failures of another event counted */
-  assert.ok(await failEvent('second') < 3500);
+  assert.ok(wait < 3500);
 });
 
 test('waits after a failure when the connection dropped before it', OPTIONS, async (t) => {
