@@ -9,6 +9,6 @@
   "author": "Jason De Vincentis (jason@attackforge.com)",
   "license": "MIT",
   "dependencies": {
-    "ws": "^8.13.0"
+    "ws": "^8.23.4"
   }
 }
