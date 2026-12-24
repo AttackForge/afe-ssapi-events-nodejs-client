@@ -198,6 +198,27 @@ test('replays from the first start when no event has been handled', OPTIONS, asy
   assert.equal((await reconnected).subscription.params.from, subscription.params.from);
 });
 
+/* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
+test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t, {
+    from: undefined,
+    integration: `
+      console.log('event started');
+      await new Promise(resolve => setTimeout(resolve, 60000));
+    `
+  });
+  const { socket, subscription } = await acceptSubscription(server, signal);
+  await waitForOutput('Subscribed to the following events:');
+
+  const file = path.join(directory, '.replay_timestamp');
+  assert.equal(fs.existsSync(file), false);
+
+  sendEvent(socket, { timestamp: '2099-01-02T00:00:00.001Z' });
+  await waitForOutput('event started');
+
+  assert.equal(fs.readFileSync(file, 'utf8'), subscription.params.from);
+});
+
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
 async function start(t: TestContext, options: { integration?: string, from?: string } = {}) {

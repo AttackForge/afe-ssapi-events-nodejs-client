@@ -24,6 +24,9 @@ type Client = WebSocket & {
 /* Events are handled one at a time, in the order they arrive */
 let eventQueue = Promise.resolve();
 
+/* Where the replay starts without a stored timestamp or FROM. Unset once it is stored. */
+let startTimestamp: string | undefined;
+
 async function notification(method: string, params: EventParams) {
   console.log('method:', method);
   console.log('params:');
@@ -148,6 +151,12 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       return;
     }
 
+    /* Not stored earlier, because FROM is ignored once a timestamp is stored */
+    if (startTimestamp !== undefined) {
+      await storeReplayTimestamp(startTimestamp);
+      startTimestamp = undefined;
+    }
+
     try {
       await notification.call(this, method, params);
     }
@@ -188,7 +197,7 @@ async function loadReplayTimestamp() {
     }
     else {
       console.log('Invalid timestamp stored in ".replay_timestamp"');
-      await storeReplayTimestamp(timestamp);
+      timestamp = startTimestamp ??= timestamp;
     }
   }
   catch {
@@ -197,8 +206,7 @@ async function loadReplayTimestamp() {
       timestamp = process.env.FROM;
     }
     else {
-      /* Replay starts here until an event has been handled */
-      await storeReplayTimestamp(timestamp);
+      timestamp = startTimestamp ??= timestamp;
     }
   }
   finally {
