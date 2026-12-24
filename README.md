@@ -95,8 +95,8 @@ If your client is successfully subscribed to the events, you should see similar 
 	Subscribed to the following events: [ 'vulnerability-created', 'vulnerability-updated' ]
 
 After a restart there can be several of these lines, because event types with different replay positions
-are subscribed to separately. The client also subscribes again every hour, once no event has arrived for a
-second, so that events resume after your access to them was removed and then restored.
+are subscribed to separately. The client also reconnects every hour, so that events resume after your
+access to them was removed and then restored.
 
 Your client is now working and you will see new events output to the terminal as they are 
 pushed from AttackForge.
@@ -179,14 +179,14 @@ events of each type later than its position, and skips those it remembers handli
 
   * **The client exits with "Environment variable ... is undefined":** set the variable it names.
   * **The client exits with "Subscription request ... failed" or "timed out":** the server rejected the
-  subscription, or did not respond within 5 seconds. When the line ends in "trying again later" instead, the
-  client was already subscribed, and goes on without exiting. Check the error printed after a failure, and
-  that you have access to every event in `EVENTS`. The client does not restart itself after it exits, so use a
-  process manager for long-running use.
+  subscription, or did not respond within 5 seconds. Check the error printed after a failure, and that you
+  have access to every event in `EVENTS`. The client does not restart itself after it exits, so use a process
+  manager for long-running use.
   * **The client keeps printing connection errors:** it tries again 1 second after each failure. Check
   `HOSTNAME`, `PORT`, your API key and your network access to the tenant.
-  * **"Waiting for notification() to finish before reconnecting":** the connection dropped while your code
-  was still handling an event. The client reconnects when your code finishes.
+  * **"Waiting for notification() to finish before reconnecting":** the connection dropped, or was closed for
+  the hourly reconnect, while your code was still handling an event. The client reconnects when your code
+  finishes.
 
 ## License
 
