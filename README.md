@@ -187,8 +187,8 @@ events of each type later than its position, and skips those it remembers handli
   temporary error, or because you have no access to any event (code `-32001`). The client tries again after
   1 second, and waits twice as long after each further failure, up to 1 minute. It receives events once your
   access is given or restored, without a restart.
-  * **"Subscription request ... timed out":** the server did not answer within 30 seconds. The client
-  reconnects and tries again, waiting longer each time in the same way.
+  * **"Subscription request ... timed out":** the server did not answer within 30 seconds, and no answer was
+  on its way behind other events. The client reconnects and tries again, waiting longer each time in the same way.
   * **The client exits with "The request is wrong":** the server refused the subscription for a reason that
   trying again does not change. Check the error printed before it, and the values of `EVENTS` and `FROM`. The
   client does not restart itself after it exits.

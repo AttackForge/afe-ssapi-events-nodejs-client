@@ -595,7 +595,8 @@ test('says that too many events wait when it does not read the answer to a subsc
   const { server, signal, waitForOutput } = await start(t, {
     stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated',
     maxWaitingEvents: 3,
-    subscribeTimeout: 1000,
+    subscribeTimeout: 500,
+    heartbeatTimeout: 2000,
     integration: WAIT_FOR_RELEASE
   });
   const [socket] = await once(server, 'connection', { signal });
@@ -739,6 +740,48 @@ test('connects again when a subscription is not answered, waiting longer each ti
   /* The timeout, and then 1 second after the first failure and 2 after the second */
   assert.ok(second - first >= 1400);
   assert.ok(performance.now() - second >= 2400);
+});
+
+test('waits for the answer to a subscription behind an event that arrives slowly', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: storedPositions('2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'),
+    subscribeTimeout: 600,
+    integration: `console.log('handled:', params.timestamp);`
+  });
+  const [socket] = await once(server, 'connection', { signal });
+  const requests: any[] = [];
+  socket.on('message', (data: Buffer) => requests.push(JSON.parse(data.toString())));
+  await waitForSubscriptions(socket, requests, 2, signal);
+
+  const [first, refused] = requests;
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: first.params.events, id: first.id }));
+  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Server error' }, id: refused.id }));
+  await waitForSubscriptions(socket, requests, 3, signal);
+
+  const timestamp = '2026-01-04T00:00:00.000Z';
+  const sent = sendEventSlowly(socket, { timestamp }, 2000, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: requests[2].params.events, id: requests[2].id }));
+  await sent;
+  await waitForOutput(`handled: ${timestamp}`);
+  const output = await waitForOutput(`Subscribed to the following events: [ '${refused.params.events[0]}' ]`);
+
+  assert.doesNotMatch(output, /timed out/);
+  assert.equal(socket.readyState, socket.OPEN);
+});
+
+test('connects again when other messages arrive but no answer to a subscription', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, { integration: '', subscribeTimeout: 500 });
+  const [socket] = await once(server, 'connection', { signal });
+  const reconnected = once(server, 'connection', { signal });
+
+  while (socket.readyState === socket.OPEN) {
+    socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+    sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z', text: 'x'.repeat(2000) });
+    await setTimeout(100, undefined, { signal });
+  }
+
+  await waitForOutput('timed out');
+  await reconnected;
 });
 
 test('exits when a subscription is refused because the request is wrong', OPTIONS, async (t) => {
@@ -1608,7 +1651,8 @@ function sendEvent(socket: WebSocket, params: object, method = 'vulnerability-cr
   socket.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
 }
 
-/* Sends an event as one message, in parts over a number of milliseconds, as on a slow link */
+/* Sends an event as one message, in parts over a number of milliseconds, as on a slow link. What the server sends */
+/* in the meantime, such as the reply to a ping, goes after it. */
 async function sendEventSlowly(socket: WebSocket, params: object, duration: number, signal: AbortSignal) {
   const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'vulnerability-created', params }));
 
@@ -1620,11 +1664,19 @@ async function sendEventSlowly(socket: WebSocket, params: object, duration: numb
   const parts = 20;
   const size = Math.ceil(message.length / parts);
 
+  /* ws can only send a whole message */
+  const connection = (socket as any)._socket;
+  const write = connection.write.bind(connection);
+  const waiting: any[][] = [];
+  connection.write = (...args: any[]) => waiting.push(args);
+
   for (let start = 0; start < message.length; start += size) {
     await setTimeout(duration / parts, undefined, { signal });
-    /* ws can only send a whole message */
-    (socket as any)._socket.write(message.subarray(start, start + size));
+    write(message.subarray(start, start + size));
   }
+
+  connection.write = write;
+  waiting.forEach(args => write(...args));
 }
 
 /* Sends the events that the server would replay, which are only those later than from */
