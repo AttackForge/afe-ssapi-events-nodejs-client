@@ -127,7 +127,9 @@ Your code will replace the following section within this file:
 
 ### How events are handled
 
-  * Events are handled one at a time, in the order they arrive.
+  * Events are handled one at a time, in the order they arrive. After a reconnect or restart, the missed
+  events of one type arrive before those of another, so an update can arrive before the event that created
+  the record.
   * An event counts as handled when `notification()` finishes without an error, so use `await` for any
   asynchronous work in it.
   * If your code throws an error, the client reconnects and receives that event again. Later events wait
