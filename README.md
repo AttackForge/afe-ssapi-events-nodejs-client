@@ -1,5 +1,5 @@
 # AttackForge Enterprise Self-Service Events API
-## Node JS Client v1.0.0
+## Node JS Client v2.0.0
 
   * [Git](https://github.com/AttackForge/afe-ssapi-events-nodejs-client.git)
   * [Support](https://support.attackforge.com/attackforge-enterprise/modules/self-service-events-api/getting-started)
@@ -34,7 +34,7 @@ In order to access the Self-Service Events API, you must meet the following cond
 
   * You must have a valid Self-Service API key;
   * You must be provided with access to Events by the Administrators;
-  * You must have NodeJS v10+ installed
+  * You must have NodeJS v22.18+ installed
   * You must have NPM installed
   * You must have Network access to your AttackForge Enterprise tenant
 
@@ -96,9 +96,14 @@ Your client is now working and you will see new events output to the terminal as
 pushed from AttackForge.
 
 You can now work on your integration code to start actioning these events.
-Open index.js with a text editor - the file is located in your client directory.
+Open index.ts with a text editor - the file is located in your client directory.
 Your code will replace the following section within this file:
 
 	/* ENTER YOUR INTEGRATION CODE HERE */
 	/* method contains the event type e.g. vulnerability-created */
 	/* params contains the event body e.g. JSON object with timestamp & vulnerability details */
+
+The client is written in TypeScript. NodeJS runs index.ts directly, so there is no build step: save your
+changes and run the client again. NodeJS does not check types. To check them, run:
+
+	$ npm run typecheck

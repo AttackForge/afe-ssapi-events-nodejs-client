@@ -1,8 +1,26 @@
-const WebSocket = require('ws');
-const { randomUUID } = require('node:crypto');
-const fs = require('fs').promises;
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import WebSocket from 'ws';
 
-async function notification(method, params) {
+type EventParams = {
+  timestamp?: string;
+  [key: string]: any;
+};
+
+type PendingRequest = {
+  request: object;
+  success: (result: unknown, id: string) => void;
+  failure: (error: unknown, id: string) => void;
+  timeout: NodeJS.Timeout;
+};
+
+/* WebSocket with the connection state used by this client */
+type Client = WebSocket & {
+  pendingRequests: Record<string, PendingRequest>;
+  heartbeatTimeout?: NodeJS.Timeout;
+};
+
+async function notification(method: string, params: EventParams) {
   console.log('method:', method);
   console.log('params:');
   console.log(JSON.stringify(params, null, '  '));
@@ -32,7 +50,7 @@ async function connect() {
     process.exit(1);
   }
 
-  let port = 443;
+  let port = '443';
 
   if (process.env.PORT !== undefined) {
     port = process.env.PORT;
@@ -42,14 +60,14 @@ async function connect() {
     headers: {
       'X-SSAPI-KEY': process.env.X_SSAPI_KEY
     },
-  });
+  }) as Client;
 
   ws.on('error', function(error) {
     console.error(error);
   });
 
   ws.on('close', function() {
-    clearTimeout(this.heartbeatTimeout);
+    clearTimeout(ws.heartbeatTimeout);
 
     setTimeout(() => {
       connect();
@@ -58,7 +76,7 @@ async function connect() {
 
   ws.on('message', async function(data) {
     try {
-      const payload = JSON.parse(data);
+      const payload = JSON.parse(data.toString());
 
       if (payload.jsonrpc === '2.0') {
         if ('method' in payload && !('id' in payload)) {
@@ -66,29 +84,29 @@ async function connect() {
             storeReplayTimestamp(payload.params.timestamp);
           }
 
-          await notification.call(this, payload.method, payload.params);
+          await notification.call(ws, payload.method, payload.params);
         }
         else if ('method' in payload && 'id' in payload) {
           if (payload.method === 'heartbeat') {
-            this.send(JSON.stringify({
+            ws.send(JSON.stringify({
               jsonrpc: "2.0",
               result: new Date().toISOString(),
               id: payload.id
             }));
 
-            await heartbeat.call(this);
+            await heartbeat.call(ws);
           }
         }
         else if ('result' in payload && 'id' in payload) {
-          if (payload.id in this.pendingRequests) {
-            clearTimeout(this.pendingRequests[payload.id].timeout);
-            this.pendingRequests[payload.id].success(payload.result, payload.id);
+          if (payload.id in ws.pendingRequests) {
+            clearTimeout(ws.pendingRequests[payload.id].timeout);
+            ws.pendingRequests[payload.id].success(payload.result, payload.id);
           }
         }
         else if ('error' in payload && 'id' in payload) {
-          if (payload.id in this.pendingRequests) {
-            clearTimeout(this.pendingRequests[payload.id].timeout);
-            this.pendingRequests[payload.id].failure(payload.error, payload.id);
+          if (payload.id in ws.pendingRequests) {
+            clearTimeout(ws.pendingRequests[payload.id].timeout);
+            ws.pendingRequests[payload.id].failure(payload.error, payload.id);
           }
         }
         else {
@@ -103,14 +121,14 @@ async function connect() {
   });
 
   ws.on('open', async function() {
-    this.pendingRequests = {};
+    ws.pendingRequests = {};
 
-    await heartbeat.call(this);
-    await subscribe.call(this);
+    await heartbeat.call(ws);
+    await subscribe.call(ws);
   });
 }
 
-async function heartbeat() {
+async function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
   this.heartbeatTimeout = setTimeout(() => {
@@ -119,7 +137,7 @@ async function heartbeat() {
 }
 
 async function loadReplayTimestamp() {
-  let filehandle;
+  let filehandle: fs.FileHandle | undefined;
   let timestamp = new Date().toISOString();
 
   try {
@@ -149,8 +167,8 @@ async function loadReplayTimestamp() {
   }
 }
 
-async function storeReplayTimestamp(timestamp) {
-  let filehandle;
+async function storeReplayTimestamp(timestamp: string) {
+  let filehandle: fs.FileHandle | undefined;
 
   try {
     filehandle = await fs.open('.replay_timestamp', 'w');
@@ -166,8 +184,8 @@ async function storeReplayTimestamp(timestamp) {
   }
 }
 
-async function subscribe() {
-  const events = process.env.EVENTS.split(',').map(x => x.trim());
+async function subscribe(this: Client) {
+  const events = process.env.EVENTS!.split(',').map(x => x.trim());
 
   const request = {
     jsonrpc: "2.0",
