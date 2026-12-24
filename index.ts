@@ -57,9 +57,10 @@ const CONNECT_TIMEOUT = 30000;
 /* again on the same connection would not end a replay under way, whose events would then arrive twice. */
 const RECONNECT_INTERVAL = 3600000;
 
-/* Failures of each event since it last succeeded, by its hash. Each one doubles the wait before the event */
-/* is replayed. Counted for each, because events of two types that both fail take turns. */
-const failures = new Map<string, number>();
+/* Failures of each event since it last succeeded, by its hash, with the last to fail at the end. Each one */
+/* doubles the wait before the event is replayed. Counted for each, because events of two types that both */
+/* fail take turns. */
+const failures = new Map<string, { type: string, count: number }>();
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 60000;
 
@@ -246,15 +247,12 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         failures.delete(hash);
       }
       catch (err) {
-        const count = (failures.get(hash) ?? 0) + 1;
+        const count = (failures.get(hash)?.count ?? 0) + 1;
         const delay = Math.min(RECONNECT_DELAY * 2 ** (count - 1), MAX_RECONNECT_DELAY);
-        failures.set(hash, count);
+        failures.delete(hash);
+        failures.set(hash, { type: method, count });
         console.error(`error handling event - reconnecting in ${delay / 1000} s to replay it`);
         console.error(err);
-
-        /* Last in the next subscribe, because this event can depend on one of another type */
-        replays.delete(method);
-        replays.set(method, replay);
 
         this.retryAt = performance.now() + delay;
         this.terminate();
@@ -457,11 +455,16 @@ async function subscribe(this: Client) {
   const typesByPosition = new Map<string, string[]>();
   const wanted = eventTypes();
 
-  /* In the order of replays, with each position at the place of the last type that has it. The server */
-  /* sends the replay of the first request first, so that of the type that failed last comes at the end. */
+  /* An event that keeps failing can depend on one of another type, so its type goes last until it succeeds. */
+  /* Not after one failure, which can be temporary: events that depend on the failed one would then go first. */
+  const failing = [...failures.values()].filter(({ count }) => count > 1).map(({ type }) => type);
+  const ordered = [...replays].sort(([a], [b]) => failing.lastIndexOf(a) - failing.lastIndexOf(b));
+
+  /* Each position is at the place of the last type that has it. The server sends the replay of the first */
+  /* request first, so that of the type that failed last comes at the end. */
   /* It sends the events of one request in the order of their timestamps, so an event comes after the one it */
   /* depends on, unless its record changed while the server was still building the first event. */
-  for (const [type, { from }] of replays) {
+  for (const [type, { from }] of ordered) {
     if (wanted.includes(type)) {
       const types = [...typesByPosition.get(from) ?? [], type];
       typesByPosition.delete(from);
