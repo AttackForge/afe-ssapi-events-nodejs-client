@@ -207,7 +207,9 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     const position = Date.parse(replay.from);
 
     if (time <= position) {
-      replay.from = new Date(time - 1).toISOString();
+      /* The first event shows that the replay started too late, so others before it can still arrive */
+      const margin = replay.handledEvents.size > 0 ? 1 : REPLAY_OVERLAP;
+      replay.from = new Date(time - margin).toISOString();
       replaysStored = false;
     }
 
