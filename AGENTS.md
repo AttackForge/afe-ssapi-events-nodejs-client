@@ -52,9 +52,9 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
-- **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws,
-  the wait doubles with each further failure of the same event, up to 1 minute. The client also closes
-  the connection every hour, because the server stops sending an event type when access to it is lost, and
+- **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws, the
+  wait doubles with each further failure of the same event, up to 1 minute. The client also closes the
+  connection every hour, because the server stops sending an event type when access to it is lost, and
   does not start again by itself. Subscribing again on the open connection would not end a replay under
   way: its events would then arrive again after the client has forgotten them.
 - **Replay:** each event type has a replay position of its own. With one for all, the other types would
@@ -63,13 +63,14 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   publish an event after another with a later timestamp. So once `notification()` has succeeded, the
   replay position becomes ten minutes before the event's `params.timestamp`, unless that would move it
   back, and is sent as `from` on the next subscribe. An event that is not later than the replay position
-  moves it to 1 ms before that event until it is handled. Events already handled are then sent again: the
-  client skips those it remembers, which are the last 1000 of the type it handled and any later than the
-  replay position. It recognises them by a hash of the method and the whole of `params`. A replayed event
-  holds the fields the user has access to at that time, so after a change of access it does not match and
-  is handled again. That is deliberate: matching on the timestamp and record ID instead could drop one of
-  two changes to a record in the same millisecond. If `notification()` throws, the client drops the
-  connection and reconnects, so the event is replayed until it succeeds.
+  moves it to 1 ms before that event until it is handled, or for good when it is the first of its type.
+  Events already handled are then sent again: the client skips those it remembers, which are the last
+  1000 of the type it handled and any later than the replay position. It recognises them by a hash of the
+  method and the whole of `params`. A replayed event holds the fields the user has access to at that
+  time, so after a change of access it does not match and is handled again. That is deliberate: matching
+  on the timestamp and record ID instead could drop one of two changes to a record in the same
+  millisecond. If `notification()` throws, the client drops the connection and reconnects, so the event
+  is replayed until it succeeds.
 - **Stored position:** `.replay_timestamp` in the working directory holds a line with the replay
   position and name of each event type, then one with the time, hash and event type of each remembered
   event later than its position, so that a restarted client skips those too. It is read only when the

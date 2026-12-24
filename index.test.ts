@@ -783,6 +783,20 @@ test('keeps the replay position when it has handled an event that is earlier', O
   assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
 });
 
+/* The clock of the client can be ahead of the server's, or FROM in the future */
+test('moves a starting position that is later than the first event', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, { from: '2026-01-02T00:05:00.000Z' });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:01:00.000Z' });
+  sendEvent(socket, { timestamp: '2026-01-02T00:02:00.000Z' });
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, '2026-01-02T00:00:59.999Z');
+  assert.equal(storedTimestamp(directory), '2026-01-02T00:00:59.999Z');
+});
+
 test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);
