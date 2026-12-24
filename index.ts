@@ -19,6 +19,7 @@ type PendingRequest = {
 type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
+  earlyReplyTimeout?: NodeJS.Timeout;
   reconnectTimeout?: NodeJS.Timeout;
   /* The earliest time to connect again */
   retryAt?: number;
@@ -60,8 +61,13 @@ const MAX_HANDLED_EVENTS = 1000;
 /* The client stops reading while this many events wait to be handled, or a long replay could use up the memory */
 const MAX_WAITING_EVENTS = 1000;
 
-/* How long the client goes without a heartbeat, which the server sends every 25 seconds, before it connects again */
+/* How long the client goes without any data before it connects again. The server sends a heartbeat every 25 seconds. */
 const HEARTBEAT_TIMEOUT = 31000;
+
+/* How long after the last heartbeat reply the client sends another one, without a heartbeat to answer. The server */
+/* closes a connection that has not replied by the time its next heartbeat is due, but its heartbeats wait behind the */
+/* events that it sent before them. The client cannot see that they do, so it always sends these. */
+const EARLY_REPLY_INTERVAL = 10000;
 
 /* How long connecting can take before the client tries again */
 const CONNECT_TIMEOUT = 30000;
@@ -152,6 +158,14 @@ async function connect() {
     console.error(error);
   });
 
+  /* Any data shows that the server is there, also a part of a message. A heartbeat cannot arrive during a large event, */
+  /* or before the events that the server sent ahead of it, which can take longer than the timeout on a slow link. */
+  ws.on('upgrade', function({ socket }) {
+    socket.on('data', () => {
+      heartbeat.call(ws);
+    });
+  });
+
   ws.on('unexpected-response', function(_request, { statusCode }) {
     console.log(`The server refused the connection with status ${statusCode}`);
 
@@ -170,6 +184,7 @@ async function connect() {
 
   ws.on('close', function(code, reason) {
     clearTimeout(ws.heartbeatTimeout);
+    clearTimeout(ws.earlyReplyTimeout);
     clearTimeout(ws.reconnectTimeout);
     ws.endSubscribing();
 
@@ -217,13 +232,7 @@ async function connect() {
         }
         else if ('method' in payload && 'id' in payload) {
           if (payload.method === 'heartbeat') {
-            ws.send(JSON.stringify({
-              jsonrpc: "2.0",
-              result: new Date().toISOString(),
-              id: payload.id
-            }));
-
-            await heartbeat.call(ws);
+            replyToHeartbeat.call(ws, payload.id);
           }
         }
         else if ('result' in payload && 'id' in payload) {
@@ -256,7 +265,8 @@ async function connect() {
       ws.terminate();
     }, RECONNECT_INTERVAL);
 
-    await heartbeat.call(ws);
+    heartbeat.call(ws);
+    scheduleEarlyReply.call(ws);
     await subscribe.call(ws);
   });
 }
@@ -398,7 +408,27 @@ function rememberEvent({ from, handledEvents }: Replay, hash: string, time: numb
   }
 }
 
-async function heartbeat(this: Client) {
+function replyToHeartbeat(this: Client, id: string | number | null) {
+  this.send(JSON.stringify({
+    jsonrpc: "2.0",
+    result: new Date().toISOString(),
+    id: id
+  }));
+
+  scheduleEarlyReply.call(this);
+}
+
+function scheduleEarlyReply(this: Client) {
+  clearTimeout(this.earlyReplyTimeout);
+
+  /* The server takes a reply with any id. This one answers no heartbeat in particular. */
+  this.earlyReplyTimeout = setTimeout(() => {
+    replyToHeartbeat.call(this, null);
+  }, EARLY_REPLY_INTERVAL);
+}
+
+/* Starts the time without any data again */
+function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
   this.heartbeatTimeout = setTimeout(() => {
@@ -410,8 +440,8 @@ async function heartbeat(this: Client) {
 function dropConnection(this: Client, reason: string) {
   /* While paused, the client does not read heartbeats or answers either. The replay has the events not read, */
   /* because the server gives every event a timestamp. */
-  /* The server also drops a client that does not answer. It sends a replay without waiting for the client, */
-  /* so staying connected would only move the waiting events to the memory of the server. */
+  /* The server sends a replay without waiting for the client, so staying connected would only move the waiting */
+  /* events to the memory of the server. */
   console.log(this.isPaused ? 'Too many events are waiting - reconnecting once they are handled' : reason);
   this.terminate();
 }
