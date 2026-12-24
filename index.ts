@@ -398,8 +398,9 @@ async function subscribe(this: Client, exitOnFailure: boolean) {
     return;
   }
 
-  /* One request for each replay position, with every event type that has it. An event type without */
-  /* access is left out of the result. The request fails only when the user has no access to any event. */
+  /* One request for each replay position, with every event type that has it. The server accepts a request */
+  /* when the user has access to any event type, even one that is not in it, and leaves the types without */
+  /* access out of the result. So losing access to one type does not make its request fail. */
   const typesByPosition = new Map<string, Set<string>>();
 
   for (const type of eventTypes()) {
