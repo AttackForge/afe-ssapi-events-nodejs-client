@@ -168,10 +168,11 @@ not always arrive in the order of their timestamps. When the client reconnects o
 events of each type later than its position, and skips those it remembers handling.
 
   * On the first start there is no stored position, so the client receives events from `FROM`, or from ten
-  minutes before it starts when `FROM` is not set, in case its clock is ahead of the server's. A time in `FROM` without a time zone is the local time of the client.
+  minutes before it starts when `FROM` is not set, in case its clock is ahead of the server's. A time in
+  `FROM` without a time zone is the local time of the client.
   * Once a position is stored for an event type, `FROM` is ignored for it. An event type that you add to
-  `EVENTS` later has none, so it starts from `FROM` or ten minutes before the client starts. To use `FROM` again for
-  every type, stop the client and delete the file.
+  `EVENTS` later has none, so it starts from `FROM` or ten minutes before the client starts. To use `FROM`
+  again for every type, stop the client and delete the file.
   * Keep the file when you move or redeploy the client. In a container, store it on a volume. If it is lost,
   events sent while the client was stopped are missed unless you set `FROM`.
   * Run each copy of the client from its own directory, so that they do not share the file.
@@ -179,11 +180,15 @@ events of each type later than its position, and skips those it remembers handli
 ## Troubleshooting
 
   * **The client exits with "Environment variable ... is undefined":** set the variable it names.
-  * **The client exits with "Subscription request ... failed" or "timed out":** the server rejected the
-  subscription, or did not respond within 5 seconds. Check the error printed after a failure, and that you
-  have access to every event in `EVENTS`. This can also happen at the hourly reconnect, for example when your
-  access to every event was removed. The client does not restart itself after it exits, so use a process
-  manager for long-running use.
+  * **"Subscription request ... failed" and "Trying again":** the server refused the subscription because of a
+  temporary error, or because you have no access to any event (code `-32001`). The client tries again after
+  1 second, and waits twice as long after each further failure, up to 1 minute. It receives events once your
+  access is given or restored, without a restart.
+  * **"Subscription request ... timed out":** the server did not answer within 30 seconds. The client
+  reconnects and tries again, waiting longer each time in the same way.
+  * **The client exits with "The request is wrong":** the server refused the subscription for a reason that
+  trying again does not change. Check the error printed before it, and the values of `EVENTS` and `FROM`. The
+  client does not restart itself after it exits.
   * **The client keeps printing connection errors:** it tries again 1 second after each failure. Check
   `HOSTNAME`, `PORT`, your API key and your network access to the tenant.
   * **"Waiting for notification() to finish before reconnecting":** the connection dropped, or was closed for

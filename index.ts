@@ -11,7 +11,7 @@ type EventParams = {
 type PendingRequest = {
   request: object;
   success: (result: unknown, id: string) => void;
-  failure: (error: unknown, id: string) => void;
+  failure: (error: { code?: number } | null, id: string) => void;
   timeout: NodeJS.Timeout;
 };
 
@@ -20,7 +20,10 @@ type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
   reconnectTimeout?: NodeJS.Timeout;
+  /* The earliest time to connect again */
   retryAt?: number;
+  /* Set when an event failed, so that those after it wait for its replay */
+  eventFailed?: boolean;
   /* Settles once every subscribe request is answered, or the connection is closed */
   subscribed: Promise<void>;
   endSubscribing: () => void;
@@ -53,6 +56,16 @@ const MAX_HANDLED_EVENTS = 1000;
 /* How long connecting can take before the client tries again */
 const CONNECT_TIMEOUT = 30000;
 
+/* How long a subscribe request can go without an answer before the client connects again */
+const SUBSCRIBE_TIMEOUT = 30000;
+
+/* Errors that can pass: an internal error, a server error, and no access to any event. Others mean that the */
+/* request itself is wrong. */
+const TEMPORARY_ERRORS = [-32603, -32000, -32001];
+
+/* Connections in a row that ended because a subscribe request had no answer */
+let unansweredConnections = 0;
+
 /* Reconnecting restores event types that the server stopped sending while access to them was lost. Subscribing */
 /* again on the same connection would not end a replay under way, whose events would then arrive twice. */
 const RECONNECT_INTERVAL = 3600000;
@@ -63,6 +76,11 @@ const RECONNECT_INTERVAL = 3600000;
 const failures = new Map<string, { type: string, count: number }>();
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 60000;
+
+/* Doubles with each failure in a row */
+function retryDelay(count: number) {
+  return Math.min(RECONNECT_DELAY * 2 ** (count - 1), MAX_RECONNECT_DELAY);
+}
 
 async function notification(method: string, params: EventParams) {
   console.log('method:', method);
@@ -241,7 +259,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     /* An earlier event failed, so this one is replayed after it */
-    if (this.retryAt !== undefined) {
+    if (this.eventFailed) {
       return;
     }
 
@@ -254,13 +272,14 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       }
       catch (err) {
         const count = (failures.get(hash)?.count ?? 0) + 1;
-        const delay = Math.min(RECONNECT_DELAY * 2 ** (count - 1), MAX_RECONNECT_DELAY);
+        const delay = retryDelay(count);
         failures.delete(hash);
         failures.set(hash, { type: method, count });
         console.error(`error handling event - reconnecting in ${delay / 1000} s to replay it`);
         console.error(err);
 
-        this.retryAt = performance.now() + delay;
+        this.eventFailed = true;
+        this.retryAt = Math.max(this.retryAt ?? 0, performance.now() + delay);
         this.terminate();
         return;
       }
@@ -491,7 +510,7 @@ async function subscribe(this: Client) {
   }
 }
 
-function sendSubscription(this: Client, events: string[], from: string) {
+function sendSubscription(this: Client, events: string[], from: string, attempt = 1) {
   const request = {
     jsonrpc: "2.0",
     method: "subscribe",
@@ -506,32 +525,56 @@ function sendSubscription(this: Client, events: string[], from: string) {
     request: request,
     success: (result, id) => {
       console.log('Subscribed to the following events:', result);
-
-      delete this.pendingRequests[request.id];
-
-      if (Object.keys(this.pendingRequests).length === 0) {
-        this.endSubscribing();
-      }
+      endRequest.call(this, id);
     },
     failure: (error, id) => {
-      console.log(`Subscription request ${id} failed - exiting`);
+      console.log(`Subscription request ${id} failed`);
       console.log(error);
 
-      delete this.pendingRequests[request.id];
+      if (!TEMPORARY_ERRORS.includes(error?.code ?? 0)) {
+        console.log('The request is wrong - exiting');
+        process.exit(1);
+      }
 
-      process.exit(1);
+      const delay = retryDelay(attempt);
+      console.log(`Trying again in ${delay / 1000} s`);
+
+      /* Counts as answered, so that events of the types already subscribed to do not wait for this one */
+      endRequest.call(this, id);
+
+      /* The connection stays open, and heartbeats keep arriving, so nothing else shows that there is no subscription */
+      setTimeout(() => {
+        if (this.readyState === WebSocket.OPEN) {
+          sendSubscription.call(this, events, from, attempt + 1);
+        }
+      }, delay);
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     timeout: setTimeout(() => {
-      console.log(`Subscription request ${request.id} timed out - exiting`);
+      /* Another request can have timed out just before this one */
+      if (this.readyState !== WebSocket.OPEN) {
+        return;
+      }
 
-      delete this.pendingRequests[request.id];
+      unansweredConnections++;
+      const delay = retryDelay(unansweredConnections);
+      console.log(`Subscription request ${request.id} timed out - reconnecting in ${delay / 1000} s`);
 
-      process.exit(1);
-    }, 5000)
+      this.retryAt = performance.now() + delay;
+      this.terminate();
+    }, SUBSCRIBE_TIMEOUT)
   };
 
   this.send(JSON.stringify(request));
+}
+
+function endRequest(this: Client, id: string) {
+  delete this.pendingRequests[id];
+
+  if (Object.keys(this.pendingRequests).length === 0) {
+    unansweredConnections = 0;
+    this.endSubscribing();
+  }
 }
 
 main().catch((err) => {
