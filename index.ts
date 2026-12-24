@@ -40,7 +40,11 @@ const replays = new Map<string, Replay>();
 /* Whether .replay_timestamp holds the replay of every event type */
 let replaysStored = false;
 
-/* The most events to remember of each type */
+/* How long before the latest event the replay starts, because one with an earlier timestamp can be */
+/* published after it */
+const REPLAY_OVERLAP = 600000;
+
+/* The most events to remember of each type, apart from those that a replay would include */
 const MAX_HANDLED_EVENTS = 1000;
 
 /* Subscribing again restores event types that the server stopped sending while access to them was lost */
@@ -187,7 +191,7 @@ function retryDelay() {
 function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
     /* Read first, because the integration code can change params */
-    const timestamp = params?.timestamp;
+    const time = Date.parse(params?.timestamp ?? '');
 
     /* The server replays an event as it first sent it, so the hash is the same */
     const hash = createHash('sha256').update(JSON.stringify([method, params])).digest('base64');
@@ -197,8 +201,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     replays.set(method, replay);
 
     /* The server replays only events later than the replay position, so move it to before this one */
-    if (Date.parse(timestamp ?? '') <= Date.parse(replay.from)) {
-      replay.from = timestampBefore(timestamp!);
+    if (time <= Date.parse(replay.from)) {
+      replay.from = new Date(time - 1).toISOString();
       replaysStored = false;
     }
 
@@ -212,8 +216,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       return;
     }
 
-    /* Without a timestamp, an equal event can be a new one */
-    if (!timestamp || !replay.handledEvents.has(hash)) {
+    /* Without a valid timestamp, an equal event can be a new one */
+    if (Number.isNaN(time) || !replay.handledEvents.has(hash)) {
       try {
         await notification.call(this, method, params);
       }
@@ -229,28 +233,23 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       }
     }
 
-    if (timestamp) {
-      rememberEvent(replay.handledEvents, hash, Date.parse(timestamp));
+    if (!Number.isNaN(time)) {
+      /* Never moves back here, because the events before the position can be forgotten */
+      if (time - REPLAY_OVERLAP > Date.parse(replay.from)) {
+        replay.from = new Date(time - REPLAY_OVERLAP).toISOString();
+      }
 
-      /* Other events with this timestamp can still be to come, so the replay includes this one */
-      replay.from = timestampBefore(timestamp);
+      rememberEvent(replay, hash, time);
       await storeReplays();
     }
   });
-}
-
-/* Returns the time 1 ms earlier, or the timestamp as it is when it cannot be parsed */
-function timestampBefore(timestamp: string) {
-  const time = Date.parse(timestamp);
-
-  return Number.isNaN(time) ? timestamp : new Date(time - 1).toISOString();
 }
 
 function newReplay(from: string): Replay {
   return { from, handledEvents: new Map() };
 }
 
-function rememberEvent(handledEvents: Map<string, number>, hash: string, time: number) {
+function rememberEvent({ from, handledEvents }: Replay, hash: string, time: number) {
   handledEvents.set(hash, time);
 
   /* Forgets the oldest first, but none that is still to come in a replay */
@@ -259,7 +258,7 @@ function rememberEvent(handledEvents: Map<string, number>, hash: string, time: n
       break;
     }
 
-    if (!(handledTime >= time)) {
+    if (!(handledTime > Date.parse(from))) {
       handledEvents.delete(handledHash);
     }
   }
