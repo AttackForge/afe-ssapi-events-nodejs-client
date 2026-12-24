@@ -73,7 +73,7 @@ const RECONNECT_INTERVAL = 3600000;
 /* Failures of each event since it last succeeded, by its hash, with the last to fail at the end. Each one */
 /* doubles the wait before the event is replayed. Counted for each, because events of two types that both */
 /* fail take turns. */
-const failures = new Map<string, { type: string, count: number }>();
+const failures = new Map<string, { type: string, time: number, count: number }>();
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 60000;
 
@@ -268,13 +268,20 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     if (Number.isNaN(time) || !replay.handledEvents.has(hash)) {
       try {
         await notification.call(this, method, params);
-        failures.delete(hash);
+
+        /* Also those of earlier events of the type. They came before this one in the replay, so they no longer */
+        /* fail, but can have another hash than when they did. */
+        for (const [failedHash, failure] of failures) {
+          if (failure.type === method && !(failure.time > time)) {
+            failures.delete(failedHash);
+          }
+        }
       }
       catch (err) {
         const count = (failures.get(hash)?.count ?? 0) + 1;
         const delay = retryDelay(count);
         failures.delete(hash);
-        failures.set(hash, { type: method, count });
+        failures.set(hash, { type: method, time, count });
         console.error(`error handling event - reconnecting in ${delay / 1000} s to replay it`);
         console.error(err);
 
