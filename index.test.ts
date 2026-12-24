@@ -768,6 +768,21 @@ test('receives an event that is published late after a reconnect and after a res
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['later', 'last']);
 });
 
+/* The client can have forgotten the events after the earlier one, so a replay must not include them */
+test('keeps the replay position when it has handled an event that is earlier', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:30:00.000Z';
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp });
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.000Z' });
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, overlapBefore(timestamp));
+  assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
+});
+
 test('loads a stored position from a FROM that contains spaces', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, { from: '2026-01-01 00:00:00 +00:00' });
   const { socket } = await acceptSubscription(server, signal);
