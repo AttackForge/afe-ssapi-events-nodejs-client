@@ -56,7 +56,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   wait doubles with each further failure of the same event, up to 1 minute. The client also closes the
   connection every hour, because the server stops sending an event type when access to it is lost, and
   does not start again by itself. Subscribing again on the open connection would not end a replay under
-  way: its events would then arrive again after the client has forgotten them.
+  way: its events would then arrive again after the client has forgotten them. A user who has lost access
+  to every event is then refused, so the client exits, as on any other reconnect.
 - **Replay:** each event type has a replay position of its own. With one for all, the other types would
   move it on while the server is not sending a type, and what was missed of that type would be lost.
   Events are handled one at a time, in order. The server replays only events later than `from`, and can

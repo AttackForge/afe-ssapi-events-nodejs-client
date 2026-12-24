@@ -180,7 +180,8 @@ events of each type later than its position, and skips those it remembers handli
   * **The client exits with "Environment variable ... is undefined":** set the variable it names.
   * **The client exits with "Subscription request ... failed" or "timed out":** the server rejected the
   subscription, or did not respond within 5 seconds. Check the error printed after a failure, and that you
-  have access to every event in `EVENTS`. The client does not restart itself after it exits, so use a process
+  have access to every event in `EVENTS`. This can also happen at the hourly reconnect, for example when your
+  access to every event was removed. The client does not restart itself after it exits, so use a process
   manager for long-running use.
   * **The client keeps printing connection errors:** it tries again 1 second after each failure. Check
   `HOSTNAME`, `PORT`, your API key and your network access to the tenant.
