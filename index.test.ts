@@ -328,6 +328,34 @@ test('replays failed and waiting events that are not later than the last handled
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['handled', 'waiting', 'failed']);
 });
 
+test('waits longer after each failure in a row', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, {
+    integration: `
+      if (params.fail) {
+        throw new Error('Integration failed');
+      }
+    `
+  });
+  let { socket } = await acceptSubscription(server, signal);
+
+  /* Returns how long the client takes to subscribe again */
+  async function failEvent() {
+    const reconnected = acceptSubscription(server, signal);
+    const started = performance.now();
+    sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z', fail: true });
+    ({ socket } = await reconnected);
+
+    return performance.now() - started;
+  }
+
+  await failEvent();
+  assert.ok(await failEvent() >= 1900);
+
+  /* An event that succeeds ends the row, which would otherwise make the next wait 4 seconds */
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  assert.ok(await failEvent() < 3500);
+});
+
 /* The first replay position is the time of the client, whose clock can be ahead of the server's */
 test('replays a failed event that is earlier than the first start', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, {
