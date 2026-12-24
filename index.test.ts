@@ -296,6 +296,23 @@ test('keeps the stored timestamp when storing a new one fails', OPTIONS, async (
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), stored);
 });
 
+/* The first replay position is the time of the client, whose clock can be ahead of the server's */
+test('replays a failed event that is earlier than the first start', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, {
+    from: undefined,
+    integration: `throw new Error('Integration failed');`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.002Z' });
+
+  /* The server replays only events later than from */
+  const from = '2026-01-02T00:00:00.001Z';
+  assert.equal((await reconnected).subscription.params.from, from);
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {

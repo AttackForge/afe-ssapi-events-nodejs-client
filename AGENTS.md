@@ -55,7 +55,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   `.replay_timestamp` in the working directory, which is read only when the client starts. The write
   goes to `.replay_timestamp.tmp`, which then replaces it, so a failed write does not empty it. With no
   stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which is
-  stored when the first event arrives. If `notification()` throws, the client drops the connection
+  stored when the first event arrives. The server replays only events later than `from`, so an event
+  that is not later than the replay position first moves it to 1 ms before that event. If `notification()` throws, the client drops the connection
   and reconnects, so the event is replayed until it succeeds.
 
 ## Conventions
