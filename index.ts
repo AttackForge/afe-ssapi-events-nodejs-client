@@ -50,6 +50,9 @@ const REPLAY_OVERLAP = 600000;
 /* The most events to remember of each type, apart from those that a replay would include */
 const MAX_HANDLED_EVENTS = 1000;
 
+/* How long connecting can take before the client tries again */
+const CONNECT_TIMEOUT = 30000;
+
 /* Reconnecting restores event types that the server stopped sending while access to them was lost. Subscribing */
 /* again on the same connection would not end a replay under way, whose events would then arrive twice. */
 const RECONNECT_INTERVAL = 3600000;
@@ -105,6 +108,7 @@ async function connect() {
     headers: {
       'X-SSAPI-KEY': process.env.X_SSAPI_KEY
     },
+    handshakeTimeout: CONNECT_TIMEOUT
   }) as Client;
 
   ws.subscribed = new Promise((resolve) => {
