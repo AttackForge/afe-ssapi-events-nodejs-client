@@ -814,6 +814,34 @@ test('asks last for the event type that failed twice, until it succeeds', OPTION
   ]);
 });
 
+/* A replayed event has other fields when the access of the user to them changed */
+test('does not ask last for an event type whose failed event was replayed with other fields', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated',
+    integration: `
+      if (params.fail) {
+        throw new Error('Integration failed');
+      }
+      console.log('handled:', method);
+    `
+  });
+  const timestamp = '2026-01-04T00:00:00.000Z';
+  let reconnected = acceptSubscription(server, signal);
+
+  for (const params of [{ timestamp, fail: true }, { timestamp, fail: true }, { timestamp }]) {
+    const { socket } = await reconnected;
+    reconnected = acceptSubscription(server, signal);
+    sendEvent(socket, params);
+  }
+
+  await waitForOutput('handled: vulnerability-created');
+  server.clients.forEach(socket => socket.terminate());
+
+  const { socket, subscriptions } = await reconnected;
+  const requests = await waitForSubscriptions(socket, subscriptions, 2, signal);
+  assert.deepEqual(requests.map(({ events }) => events[0]), ['vulnerability-created', 'vulnerability-updated']);
+});
+
 test('reconnects at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     reconnectInterval: 1000,
