@@ -21,6 +21,9 @@ type Client = WebSocket & {
   heartbeatTimeout?: NodeJS.Timeout;
   reconnectTimeout?: NodeJS.Timeout;
   retryAt?: number;
+  /* Settles once every subscribe request is answered, or the connection is closed */
+  subscribed: Promise<void>;
+  endSubscribing: () => void;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -104,6 +107,10 @@ async function connect() {
     },
   }) as Client;
 
+  ws.subscribed = new Promise((resolve) => {
+    ws.endSubscribing = resolve;
+  });
+
   ws.on('error', function(error) {
     console.error(error);
   });
@@ -111,6 +118,7 @@ async function connect() {
   ws.on('close', function() {
     clearTimeout(ws.heartbeatTimeout);
     clearTimeout(ws.reconnectTimeout);
+    ws.endSubscribing();
 
     /* Not set when the connection never opened */
     for (const pendingRequest of Object.values(ws.pendingRequests ?? {})) {
@@ -191,6 +199,9 @@ async function connect() {
 
 function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
+    /* Integration code that blocks the client would use up the time for the answers still to come */
+    await this.subscribed;
+
     /* Read first, because the integration code can change params */
     const time = Date.parse(params?.timestamp ?? '');
 
@@ -475,6 +486,10 @@ function sendSubscription(this: Client, events: string[], from: string) {
       console.log('Subscribed to the following events:', result);
 
       delete this.pendingRequests[request.id];
+
+      if (Object.keys(this.pendingRequests).length === 0) {
+        this.endSubscribing();
+      }
     },
     failure: (error, id) => {
       console.log(`Subscription request ${id} failed - exiting`);

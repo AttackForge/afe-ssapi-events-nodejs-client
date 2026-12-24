@@ -381,6 +381,36 @@ test('handles every equal event that has no timestamp', OPTIONS, async (t) => {
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['equal', 'equal', 'last']);
 });
 
+test('handles no event before every subscription is answered', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated',
+    integration: `
+      /* Blocks for longer than a subscription may take */
+      if (params.block) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5500);
+      }
+      console.log('handled:', params.timestamp);
+    `
+  });
+  const [socket] = await once(server, 'connection', { signal });
+  const requests: any[] = [];
+
+  while (requests.length < 2) {
+    const [data] = await once(socket, 'message', { signal });
+    requests.push(...[JSON.parse(data.toString())].filter(({ method }) => method === 'subscribe'));
+  }
+
+  const [first, second] = requests;
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: first.params.events, id: first.id }));
+  sendEvent(socket, { timestamp: '2026-01-04T00:00:00.000Z', block: true });
+  await setTimeout(200);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: second.params.events, id: second.id }));
+
+  /* The client would exit after the first event if the second request had timed out */
+  sendEvent(socket, { timestamp: '2026-01-04T00:00:01.000Z' });
+  await waitForOutput('handled: 2026-01-04T00:00:01.000Z');
+});
+
 test('waits longer after each failure of the same event', OPTIONS, async (t) => {
   const { server, signal } = await start(t, {
     integration: `
