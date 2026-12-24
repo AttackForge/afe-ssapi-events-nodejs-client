@@ -106,7 +106,7 @@ Your code will replace the following section within this file:
 Events are handled one at a time, in the order they arrive. An event counts as handled when notification()
 finishes without an error, so use await for any asynchronous work in it. If your code throws an error, the
 client reconnects and receives that event again, and later events wait until it succeeds. The client waits
-1 second before it reconnects, and twice as long after each further failure in a row, up to 1 minute. To
+1 second before it reconnects, and twice as long after each further failure of that event, up to 1 minute. To
 skip an event that cannot be handled, catch the error. The same event can arrive more than once, for
 example when the client stops while handling it.
 

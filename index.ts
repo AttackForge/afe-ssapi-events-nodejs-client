@@ -35,8 +35,9 @@ let replayTimestampStored = false;
 const handledEvents = new Map<string, number>();
 const MAX_HANDLED_EVENTS = 1000;
 
-/* Failures in a row. Each one doubles the wait before the event is replayed. */
+/* Failures of the event that failed last. Each one doubles the wait before the event is replayed. */
 let failures = 0;
+let failedEvent: string | undefined;
 const RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 60000;
 
@@ -194,7 +195,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         await notification.call(this, method, params);
       }
       catch (err) {
-        failures++;
+        failures = hash === failedEvent ? failures + 1 : 1;
+        failedEvent = hash;
         console.error(`error handling event - reconnecting in ${retryDelay() / 1000} s to replay it`);
         console.error(err);
 
@@ -202,8 +204,6 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         this.terminate();
         return;
       }
-
-      failures = 0;
     }
 
     if (timestamp) {
