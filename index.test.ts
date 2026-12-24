@@ -215,6 +215,29 @@ test('replays from the last handled event when its timestamp cannot be stored', 
   assert.equal((await reconnected).subscription.params.from, timestamp);
 });
 
+test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
+  const from = '2026-01-01T00:00:00Z';
+  const { server, signal, directory } = await start(t, {
+    from,
+    integration: `throw new Error('Integration failed');`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  await reconnected;
+
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
+});
+
+test('replays from the stored timestamp', OPTIONS, async (t) => {
+  const stored = '2026-01-02T00:00:00Z';
+  const { server, signal } = await start(t, { stored: `${stored}\n` });
+  const { subscription } = await acceptSubscription(server, signal);
+
+  assert.equal(subscription.params.from, stored);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {
@@ -238,11 +261,15 @@ test('stores the time of the first start only when an event arrives', OPTIONS, a
 
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
-async function start(t: TestContext, options: { integration?: string, from?: string } = {}) {
-  const { integration, from } = { from: FROM, ...options };
+async function start(t: TestContext, options: { integration?: string, from?: string, stored?: string } = {}) {
+  const { integration, from, stored } = { from: FROM, ...options };
 
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
+
+  if (stored !== undefined) {
+    fs.writeFileSync(path.join(directory, '.replay_timestamp'), stored);
+  }
 
   const https = createServer({ cert: fs.readFileSync(certificate), key: fs.readFileSync(key) });
   const server = new WebSocketServer({ server: https });
