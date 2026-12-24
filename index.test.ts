@@ -230,6 +230,30 @@ test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
   assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
 });
 
+test('stores where the replay started once storing it succeeds', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t, {
+    integration: `throw new Error('Integration failed');`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* A directory in place of the file cannot be opened for writing */
+  const file = path.join(directory, '.replay_timestamp');
+  fs.mkdirSync(file);
+
+  const event = { timestamp: '2026-01-02T00:00:00.001Z' };
+  let reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, event);
+  const { socket: newSocket } = await reconnected;
+
+  fs.rmdirSync(file);
+
+  reconnected = acceptSubscription(server, signal);
+  sendEvent(newSocket, event);
+  await reconnected;
+
+  assert.equal(fs.readFileSync(file, 'utf8'), FROM);
+});
+
 test('replays from the stored timestamp', OPTIONS, async (t) => {
   const stored = '2026-01-02T00:00:00Z';
   const { server, signal } = await start(t, { stored: `${stored}\n` });
