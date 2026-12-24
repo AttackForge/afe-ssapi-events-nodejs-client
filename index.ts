@@ -238,10 +238,18 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       /* Never moves back here, because the events before the position can be forgotten */
       if (time - REPLAY_OVERLAP > Date.parse(replay.from)) {
         replay.from = new Date(time - REPLAY_OVERLAP).toISOString();
+        replaysStored = false;
       }
 
-      rememberEvent(replay, hash, time);
-      await storeReplays();
+      if (!replay.handledEvents.has(hash)) {
+        rememberEvent(replay, hash, time);
+        replaysStored = false;
+      }
+
+      /* Skipping an event of a replay usually changes nothing */
+      if (!replaysStored) {
+        await storeReplays();
+      }
     }
   });
 }

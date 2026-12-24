@@ -764,6 +764,28 @@ test('loads a stored timestamp that all event types share and that contains a sp
   assert.equal(subscription.params.from, '2026-01-02T00:00:00Z');
 });
 
+test('does not store again when it skips a handled event', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t, {
+    integration: `console.log('handled:', params.name);`
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const handled = { timestamp: '2026-01-02T00:00:00.001Z', name: 'handled' };
+  const reconnected = acceptSubscription(server, signal);
+  sendEvent(socket, handled);
+  socket.close();
+  const { socket: newSocket } = await reconnected;
+
+  /* Storing again would create the file */
+  const file = path.join(directory, '.replay_timestamp');
+  fs.rmSync(file);
+  sendEvent(newSocket, handled);
+  sendEvent(newSocket, { name: 'last' });
+  await waitForOutput('handled: last');
+
+  assert.equal(fs.existsSync(file), false);
+});
+
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
 /* The client is index.ts, or a copy with the given integration code in notification(). */
 async function start(t: TestContext, options: {
