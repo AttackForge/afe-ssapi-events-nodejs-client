@@ -52,7 +52,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Reconnect:** any close triggers a new connection after 1 second.
 - **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
   event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
-  `.replay_timestamp` in the working directory, which is read only when the client starts. With no
+  `.replay_timestamp` in the working directory, which is read only when the client starts. The write
+  goes to `.replay_timestamp.tmp`, which then replaces it, so a failed write does not empty it. With no
   stored timestamp, the replay starts from `FROM` or else the time of the first subscribe, which is
   stored when the first event arrives. If `notification()` throws, the client drops the connection
   and reconnects, so the event is replayed until it succeeds.
@@ -66,5 +67,6 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - Use only TypeScript syntax that Node can strip: no enums, namespaces or parameter properties.
   `erasableSyntaxOnly` in `tsconfig.json` enforces this.
 - Avoid adding dependencies.
-- `.replay_timestamp` is runtime state. Do not commit it. Deleting it changes where replay starts.
+- `.replay_timestamp` and `.replay_timestamp.tmp` are runtime state. Do not commit them. Deleting
+  `.replay_timestamp` changes where replay starts.
 - When changing configuration or setup steps, update `README.md` too.

@@ -231,17 +231,21 @@ async function storeReplayTimestamp(timestamp: string) {
   replayTimestampStored = false;
 
   try {
-    filehandle = await fs.open('.replay_timestamp', 'w');
+    /* Written to another file first, so that a failed write leaves the stored timestamp as it was */
+    filehandle = await fs.open('.replay_timestamp.tmp', 'w');
     await filehandle.writeFile(timestamp);
+    await filehandle.sync();
+    await filehandle.close();
+    filehandle = undefined;
+
+    await fs.rename('.replay_timestamp.tmp', '.replay_timestamp');
     replayTimestampStored = true;
   }
   catch (err) {
     console.error(err);
   }
   finally {
-    if (filehandle !== undefined) {
-      await filehandle.close();
-    }
+    await filehandle?.close();
   }
 }
 
