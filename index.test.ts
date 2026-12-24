@@ -462,7 +462,7 @@ test('stores the timestamp when only the file itself can be written', OPTIONS, a
 });
 
 test('stores a timestamp when the stored content is longer', OPTIONS, async (t) => {
-  const { server, signal, directory } = await start(t, { stored: `${FROM}\n${'x'.repeat(200)}` });
+  const { server, signal, directory } = await start(t, { stored: `${FROM}\n${'x'.repeat(2000)}` });
   const { socket } = await acceptSubscription(server, signal);
 
   const timestamp = '2026-01-02T00:00:00.001Z';
@@ -473,6 +473,9 @@ test('stores a timestamp when the stored content is longer', OPTIONS, async (t) 
   await reconnected;
 
   assert.equal(storedTimestamp(directory), overlapBefore(timestamp));
+
+  /* Nothing is left of the longer content */
+  assert.match(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), /^(\S+ ){1,2}\S+(\n(\S+ ){1,2}\S+)*$/);
 });
 
 /* A first write that fails leaves the file empty */

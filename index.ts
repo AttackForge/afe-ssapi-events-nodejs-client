@@ -379,9 +379,10 @@ async function storeReplays() {
     filehandle = await fs.open('.replay_timestamp', fs.constants.O_WRONLY | fs.constants.O_CREAT);
     const { size } = await filehandle.stat();
 
-    /* Spaces cover the rest of longer content, and are ignored when it is loaded */
+    /* Spaces cover the rest of longer content, and are ignored when it is loaded if they cannot be cut off */
     await filehandle.writeFile(content.padEnd(size));
     await filehandle.sync();
+    await filehandle.truncate(Buffer.byteLength(content));
     replaysStored = true;
   }
   catch (err) {
