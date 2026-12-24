@@ -784,6 +784,32 @@ test('connects again when other messages arrive but no answer to a subscription'
   await reconnected;
 });
 
+/* A server can answer only the last of several pings */
+test('connects again when only a later ping is answered', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: storedPositions('2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'),
+    subscribeTimeout: 500,
+    integration: ''
+  });
+  server.options.autoPong = false;
+  const [socket] = await once(server, 'connection', { signal });
+  const requests: any[] = [];
+  const pings: Buffer[] = [];
+  socket.on('message', (data: Buffer) => requests.push(JSON.parse(data.toString())));
+  socket.on('ping', (data: Buffer) => pings.push(data));
+
+  while (pings.length < 2) {
+    await once(socket, 'ping', { signal });
+  }
+
+  const reconnected = once(server, 'connection', { signal });
+  const [unanswered, { id, params }] = requests;
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: params.events, id }));
+  socket.pong(pings[1]);
+  await waitForOutput(`Subscription request ${unanswered.id} timed out`);
+  await reconnected;
+});
+
 test('exits when a subscription is refused because the request is wrong', OPTIONS, async (t) => {
   const { server, signal } = await start(t);
   const [socket] = await once(server, 'connection', { signal });
