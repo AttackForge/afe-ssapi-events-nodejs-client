@@ -691,7 +691,7 @@ test('replays each event type from its own position', OPTIONS, async (t) => {
 });
 
 /* The server sends the replay of the first request first, and the event that fails can depend on one of another type */
-test('asks last for the event type that failed', OPTIONS, async (t) => {
+test('asks last for the event type that failed twice, until it succeeds', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
     events: 'vulnerability-updated, vulnerability-created',
     stored: '2026-01-02T00:00:00.000Z vulnerability-updated\n2026-01-03T00:00:00.000Z vulnerability-created',
@@ -706,6 +706,8 @@ test('asks last for the event type that failed', OPTIONS, async (t) => {
   const created = { timestamp: '2026-01-04T00:00:00.000Z' };
   const updated = { timestamp: '2026-01-04T00:00:01.000Z' };
 
+  let reconnected = acceptSubscription(server, signal);
+
   /* Replays the events in the order of the requests */
   async function replay({ socket, subscriptions }: Awaited<ReturnType<typeof acceptSubscription>>) {
     for (const { events } of await waitForSubscriptions(socket, subscriptions, 2, signal)) {
@@ -713,13 +715,27 @@ test('asks last for the event type that failed', OPTIONS, async (t) => {
     }
   }
 
-  const connection = await acceptSubscription(server, signal);
-  const reconnected = acceptSubscription(server, signal);
-  await replay(connection);
-  await replay(await reconnected);
-  const output = await waitForOutput('handled: vulnerability-updated');
+  const requested: string[] = [];
 
+  /* The first failure can be a temporary one, which must not let events of other types go first */
+  for (let i = 0; i < 3; i++) {
+    const connection = await reconnected;
+    reconnected = acceptSubscription(server, signal);
+    await replay(connection);
+    requested.push(connection.subscriptions[0].params.events[0]);
+  }
+
+  const output = await waitForOutput('handled: vulnerability-updated');
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created', 'vulnerability-updated']);
+
+  server.clients.forEach(socket => socket.terminate());
+  const { socket, subscriptions } = await reconnected;
+  await waitForSubscriptions(socket, subscriptions, 2, signal);
+  requested.push(subscriptions[0].params.events[0]);
+
+  assert.deepEqual(requested, [
+    'vulnerability-updated', 'vulnerability-updated', 'vulnerability-created', 'vulnerability-updated'
+  ]);
 });
 
 test('reconnects at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {

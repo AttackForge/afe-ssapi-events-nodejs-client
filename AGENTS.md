@@ -48,8 +48,9 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   different replay position, with the event types that have it. It exits with code 1 if a request fails
   or gets no response within 5 seconds, and handles no event before every request is answered. The server
   replays each request separately, so events keep their order within a type but not between types with
-  different positions. The type of an event that `notification()` failed to handle is asked for last,
-  because the event can depend on one of another type.
+  different positions. The type of an event that `notification()` failed to handle twice is asked for
+  last until the event succeeds, because it can depend on one of another type. One failure can be
+  temporary, and does not change the order.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
