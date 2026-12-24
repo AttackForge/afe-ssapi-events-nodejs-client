@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -227,7 +229,7 @@ test('stores FROM as given when an event arrives', OPTIONS, async (t) => {
   sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
   await reconnected;
 
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), storedPositions(from, from));
 });
 
 test('stores where the replay started once storing it succeeds', OPTIONS, async (t) => {
@@ -251,7 +253,7 @@ test('stores where the replay started once storing it succeeds', OPTIONS, async 
   sendEvent(newSocket, event);
   await reconnected;
 
-  assert.equal(fs.readFileSync(file, 'utf8'), FROM);
+  assert.equal(fs.readFileSync(file, 'utf8'), storedPositions(FROM, FROM));
 });
 
 test('replays from the timestamp as received when notification() changes it', OPTIONS, async (t) => {
@@ -435,7 +437,7 @@ test('replays a failed event that is earlier than the first start', OPTIONS, asy
   /* The server replays only events later than from */
   const from = '2026-01-02T00:00:00.001Z';
   assert.equal((await reconnected).subscription.params.from, from);
-  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), from);
+  assert.equal(storedTimestamp(directory), from);
 });
 
 test('stores the timestamp when only the file itself can be written', OPTIONS, async (t) => {
@@ -594,7 +596,106 @@ test('stores the time of the first start only when an event arrives', OPTIONS, a
   sendEvent(socket, { timestamp: '2099-01-02T00:00:00.001Z' });
   await waitForOutput('event started');
 
-  assert.equal(fs.readFileSync(file, 'utf8'), subscription.params.from);
+  const { from } = subscription.params;
+  assert.equal(fs.readFileSync(file, 'utf8'), storedPositions(from, from));
+});
+
+test('replays each event type from its own position', OPTIONS, async (t) => {
+  const { server, signal, directory } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+  const { socket: newSocket, subscriptions } = await reconnected;
+
+  const expected = [
+    { events: ['vulnerability-created'], from: timestampBefore(timestamp) },
+    { events: ['vulnerability-updated'], from: FROM }
+  ];
+  assert.deepEqual(await waitForSubscriptions(newSocket, subscriptions, 2, signal), expected);
+
+  /* A restarted client subscribes in the same way */
+  const stored = fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8');
+  const second = await start(t, { stored, from: '2026-01-03T00:00:00.000Z' });
+  const restarted = await acceptSubscription(second.server, second.signal);
+
+  assert.deepEqual(
+    await waitForSubscriptions(restarted.socket, restarted.subscriptions, 2, second.signal),
+    expected
+  );
+});
+
+test('subscribes again at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    resubscribeInterval: 1000,
+    integration: `console.log('handled:', method, params.name);`
+  });
+  const { socket, subscriptions } = await acceptSubscription(server, signal);
+
+  const handled = { timestamp: '2026-01-02T00:00:00.005Z', name: '1' };
+  sendEvent(socket, handled);
+
+  /* The first request had both event types */
+  const [, created, updated] = await waitForSubscriptions(socket, subscriptions, 3, signal);
+  assert.deepEqual(created, { events: ['vulnerability-created'], from: timestampBefore(handled.timestamp) });
+  assert.deepEqual(updated, { events: ['vulnerability-updated'], from: FROM });
+
+  /* Published earlier, after access to its type was restored */
+  sendEvent(socket, handled);
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z', name: '2' }, 'vulnerability-updated');
+  const output = await waitForOutput('handled: vulnerability-updated 2');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created 1', 'vulnerability-updated 2']);
+});
+
+test('keeps running when subscribing again fails', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, { resubscribeInterval: 500, integration: '' });
+  const [socket] = await once(server, 'connection', { signal });
+
+  const first = await nextMessage(socket, signal);
+  let next = nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', result: first.params.events, id: first.id }));
+
+  const second = await next;
+  next = nextMessage(socket, signal);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Forbidden' }, id: second.id }));
+
+  assert.equal((await next).method, 'subscribe');
+  await waitForOutput(`Subscription request ${second.id} failed - trying again later`);
+});
+
+test('loads a stored timestamp that all event types share', OPTIONS, async (t) => {
+  const integration = `console.log('handled:', params.name);`;
+  const from = '2026-01-02T00:00:00.000Z';
+  const events = ['1', '2'].map(name => ({ timestamp: '2026-01-02T00:00:00.001Z', name }));
+  const hash = createHash('sha256').update(JSON.stringify(['vulnerability-created', events[0]])).digest('base64');
+
+  const { server, signal, waitForOutput } = await start(t, {
+    integration,
+    stored: `${from}\n${events[0].timestamp} ${hash}`
+  });
+  const { socket, subscription } = await acceptSubscription(server, signal);
+
+  assert.deepEqual(subscription.params, { events: ['vulnerability-created', 'vulnerability-updated'], from });
+
+  replayEvents(socket, events, from);
+  const output = await waitForOutput('handled: 2');
+
+  assert.deepEqual(output.match(/(?<=handled: ).*/g), ['2']);
+});
+
+test('replays an event type without a stored position from FROM', OPTIONS, async (t) => {
+  const stored = '2026-01-02T00:00:00.000Z';
+  const { server, signal } = await start(t, { stored: `${stored} vulnerability-created` });
+  const { socket, subscriptions } = await acceptSubscription(server, signal);
+
+  assert.deepEqual(await waitForSubscriptions(socket, subscriptions, 2, signal), [
+    { events: ['vulnerability-created'], from: stored },
+    { events: ['vulnerability-updated'], from: FROM }
+  ]);
 });
 
 /* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
@@ -604,9 +705,10 @@ async function start(t: TestContext, options: {
   from?: string,
   stored?: string,
   diskFull?: boolean,
-  maxHandledEvents?: number
+  maxHandledEvents?: number,
+  resubscribeInterval?: number
 } = {}) {
-  const { integration, from, stored, diskFull, maxHandledEvents } = { from: FROM, ...options };
+  const { integration, from, stored, diskFull, maxHandledEvents, resubscribeInterval } = { from: FROM, ...options };
 
   /* The client stores .replay_timestamp in its working directory */
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
@@ -622,7 +724,7 @@ async function start(t: TestContext, options: {
 
   const script = integration === undefined
     ? path.join(import.meta.dirname, 'index.ts')
-    : copyClient(directory, integration, maxHandledEvents);
+    : copyClient(directory, integration, maxHandledEvents, resubscribeInterval);
 
   /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
   const limit = diskFull ? 'ulimit -f 0; ' : '';
@@ -682,12 +784,18 @@ async function start(t: TestContext, options: {
 }
 
 /* Writes a copy of index.ts to the directory, with the given code in place of the integration code */
-/* and, when given, another MAX_HANDLED_EVENTS */
-function copyClient(directory: string, integration: string, maxHandledEvents = 1000) {
-  const limit = 'const MAX_HANDLED_EVENTS = 1000;';
+/* and, when given, another MAX_HANDLED_EVENTS and RESUBSCRIBE_INTERVAL */
+function copyClient(directory: string, integration: string, maxHandledEvents = 1000, resubscribeInterval = 3600000) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
-  assert.ok(source.includes(limit));
-  source = source.replace(limit, `const MAX_HANDLED_EVENTS = ${maxHandledEvents};`);
+
+  function setConstant(name: string, value: number) {
+    const constant = new RegExp(`(?<=^const ${name} = )\\d+(?=;$)`, 'm');
+    assert.match(source, constant);
+    source = source.replace(constant, String(value));
+  }
+
+  setConstant('MAX_HANDLED_EVENTS', maxHandledEvents);
+  setConstant('RESUBSCRIBE_INTERVAL', resubscribeInterval);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);
@@ -699,18 +807,33 @@ function copyClient(directory: string, integration: string, maxHandledEvents = 1
   return script;
 }
 
-/* Waits for a client to connect and subscribe, and confirms the subscription */
+/* Waits for a client to connect and subscribe, and confirms this and every later subscription. */
+/* The subscription is the first one, which has vulnerability-created. All are in subscriptions. */
 async function acceptSubscription(server: WebSocketServer, signal: AbortSignal) {
-  const [socket, request] = await once(server, 'connection', { signal });
-  const subscription = await nextMessage(socket, signal);
+  const [socket, request] = await once(server, 'connection', { signal }) as [WebSocket, IncomingMessage];
+  const subscriptions: any[] = [];
 
-  socket.send(JSON.stringify({
-    jsonrpc: '2.0',
-    result: subscription.params.events,
-    id: subscription.id
-  }));
+  socket.on('message', (data) => {
+    const message = JSON.parse(data.toString());
 
-  return { socket: socket as WebSocket, request, subscription };
+    if (message.method === 'subscribe') {
+      subscriptions.push(message);
+      socket.send(JSON.stringify({ jsonrpc: '2.0', result: message.params.events, id: message.id }));
+    }
+  });
+
+  await waitForSubscriptions(socket, subscriptions, 1, signal);
+
+  return { socket, request, subscription: subscriptions[0], subscriptions };
+}
+
+/* Waits until the client has sent the number of subscriptions, and returns their params */
+async function waitForSubscriptions(socket: WebSocket, subscriptions: any[], count: number, signal: AbortSignal) {
+  while (subscriptions.length < count) {
+    await once(socket, 'message', { signal });
+  }
+
+  return subscriptions.map(({ params }) => params);
 }
 
 async function nextMessage(socket: WebSocket, signal: AbortSignal) {
@@ -718,8 +841,8 @@ async function nextMessage(socket: WebSocket, signal: AbortSignal) {
   return JSON.parse(data.toString());
 }
 
-function sendEvent(socket: WebSocket, params: object) {
-  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'vulnerability-created', params }));
+function sendEvent(socket: WebSocket, params: object, method = 'vulnerability-created') {
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
 }
 
 /* Sends the events that the server would replay, which are only those later than from */
@@ -734,7 +857,12 @@ function timestampBefore(timestamp: string) {
   return new Date(Date.parse(timestamp) - 1).toISOString();
 }
 
-/* Handled events follow the timestamp in the file, each on its own line */
+/* The position of vulnerability-created, which is first in the file */
 function storedTimestamp(directory: string) {
-  return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').split('\n')[0].trim();
+  return fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8').split(/\s/)[0];
+}
+
+/* What the client stores before it has handled an event */
+function storedPositions(created: string, updated: string) {
+  return `${created} vulnerability-created\n${updated} vulnerability-updated`;
 }
