@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 
 type EventParams = {
@@ -33,6 +34,11 @@ let replayTimestampStored = false;
 /* Hashes of the last events handled, because a replay can include events that were already handled */
 const handledEvents = new Set<string>();
 const MAX_HANDLED_EVENTS = 1000;
+
+/* Failures in a row. Each one doubles the wait before the event is replayed. */
+let failures = 0;
+const RECONNECT_DELAY = 1000;
+const MAX_RECONNECT_DELAY = 60000;
 
 async function notification(method: string, params: EventParams) {
   console.log('method:', method);
@@ -97,8 +103,14 @@ async function connect() {
       /* Events still being handled decide where the replay starts */
       await eventQueue;
       clearTimeout(waiting);
+
+      /* RECONNECT_DELAY has already passed */
+      if (ws.eventFailed) {
+        await sleep(retryDelay() - RECONNECT_DELAY);
+      }
+
       connect();
-    }, 1000)
+    }, RECONNECT_DELAY)
   });
 
   ws.on('message', async function(data) {
@@ -151,6 +163,10 @@ async function connect() {
   });
 }
 
+function retryDelay() {
+  return Math.min(RECONNECT_DELAY * 2 ** (failures - 1), MAX_RECONNECT_DELAY);
+}
+
 function queueEvent(this: Client, method: string, params: EventParams) {
   eventQueue = eventQueue.then(async () => {
     /* Read first, because the integration code can change params */
@@ -179,7 +195,8 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         await notification.call(this, method, params);
       }
       catch (err) {
-        console.error('error handling event - reconnecting to replay it');
+        failures++;
+        console.error(`error handling event - reconnecting in ${retryDelay() / 1000} s to replay it`);
         console.error(err);
 
         this.eventFailed = true;
@@ -187,6 +204,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         return;
       }
 
+      failures = 0;
       handledEvents.add(hash);
 
       if (handledEvents.size > MAX_HANDLED_EVENTS) {

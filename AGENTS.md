@@ -49,7 +49,8 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
-- **Reconnect:** any close triggers a new connection after 1 second.
+- **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws,
+  the wait doubles with each failure in a row, up to 1 minute, until an event succeeds.
 - **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
   event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
   `.replay_timestamp` in the working directory, which is read only when the client starts. The write
