@@ -663,59 +663,29 @@ test('asks last for the event type that failed', OPTIONS, async (t) => {
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created', 'vulnerability-updated']);
 });
 
-test('subscribes again at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {
+test('reconnects at an interval, and skips the handled events in the replay', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
-    resubscribeInterval: 1000,
+    reconnectInterval: 1000,
     integration: `console.log('handled:', method, params.name);`
   });
-  const { socket, subscriptions } = await acceptSubscription(server, signal);
+  const { socket } = await acceptSubscription(server, signal);
 
   const handled = { timestamp: '2026-01-02T00:00:00.005Z', name: '1' };
+  const reconnected = acceptSubscription(server, signal);
   sendEvent(socket, handled);
+  const { socket: newSocket, subscriptions } = await reconnected;
 
-  /* The first request had both event types */
-  const [, created, updated] = await waitForSubscriptions(socket, subscriptions, 3, signal);
-  assert.deepEqual(created, { events: ['vulnerability-created'], from: overlapBefore(handled.timestamp) });
-  assert.deepEqual(updated, { events: ['vulnerability-updated'], from: FROM });
+  assert.deepEqual(await waitForSubscriptions(newSocket, subscriptions, 2, signal), [
+    { events: ['vulnerability-created'], from: overlapBefore(handled.timestamp) },
+    { events: ['vulnerability-updated'], from: FROM }
+  ]);
 
   /* Published earlier, after access to its type was restored */
-  sendEvent(socket, handled);
-  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z', name: '2' }, 'vulnerability-updated');
+  sendEvent(newSocket, handled);
+  sendEvent(newSocket, { timestamp: '2026-01-02T00:00:00.001Z', name: '2' }, 'vulnerability-updated');
   const output = await waitForOutput('handled: vulnerability-updated 2');
 
   assert.deepEqual(output.match(/(?<=handled: ).*/g), ['vulnerability-created 1', 'vulnerability-updated 2']);
-});
-
-test('subscribes again only once events stop arriving', OPTIONS, async (t) => {
-  const { server, signal } = await start(t, { resubscribeInterval: 500, integration: '' });
-  const { socket, subscriptions } = await acceptSubscription(server, signal);
-
-  /* A replay that is still arriving when the interval ends */
-  const timestamps = ['02', '03', '04', '05', '06', '07', '08', '09'].map(day => `2026-01-${day}T00:00:00.000Z`);
-
-  for (const timestamp of timestamps) {
-    sendEvent(socket, { timestamp });
-    await setTimeout(200);
-  }
-
-  const [, created] = await waitForSubscriptions(socket, subscriptions, 2, signal);
-  assert.deepEqual(created, { events: ['vulnerability-created'], from: overlapBefore(timestamps[7]) });
-});
-
-test('keeps running when subscribing again fails', OPTIONS, async (t) => {
-  const { server, signal, waitForOutput } = await start(t, { resubscribeInterval: 500, integration: '' });
-  const [socket] = await once(server, 'connection', { signal });
-
-  const first = await nextMessage(socket, signal);
-  let next = nextMessage(socket, signal);
-  socket.send(JSON.stringify({ jsonrpc: '2.0', result: first.params.events, id: first.id }));
-
-  const second = await next;
-  next = nextMessage(socket, signal);
-  socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Forbidden' }, id: second.id }));
-
-  assert.equal((await next).method, 'subscribe');
-  await waitForOutput(`Subscription request ${second.id} failed - trying again later`);
 });
 
 test('loads a stored timestamp that all event types share', OPTIONS, async (t) => {
@@ -886,10 +856,10 @@ async function start(t: TestContext, options: {
   stored?: string,
   diskFull?: boolean,
   maxHandledEvents?: number,
-  resubscribeInterval?: number,
+  reconnectInterval?: number,
   events?: string
 } = {}) {
-  const { integration, from, stored, diskFull, maxHandledEvents, resubscribeInterval, events } = {
+  const { integration, from, stored, diskFull, maxHandledEvents, reconnectInterval, events } = {
     from: FROM,
     events: 'vulnerability-created, vulnerability-updated',
     ...options
@@ -909,7 +879,7 @@ async function start(t: TestContext, options: {
 
   const script = integration === undefined
     ? path.join(import.meta.dirname, 'index.ts')
-    : copyClient(directory, integration, maxHandledEvents, resubscribeInterval);
+    : copyClient(directory, integration, maxHandledEvents, reconnectInterval);
 
   /* A file size limit of 0 lets the client create files but not write to them, as on a full disk */
   const limit = diskFull ? 'ulimit -f 0; ' : '';
@@ -969,8 +939,8 @@ async function start(t: TestContext, options: {
 }
 
 /* Writes a copy of index.ts to the directory, with the given code in place of the integration code */
-/* and, when given, another MAX_HANDLED_EVENTS and RESUBSCRIBE_INTERVAL */
-function copyClient(directory: string, integration: string, maxHandledEvents = 1000, resubscribeInterval = 3600000) {
+/* and, when given, another MAX_HANDLED_EVENTS and RECONNECT_INTERVAL */
+function copyClient(directory: string, integration: string, maxHandledEvents = 1000, reconnectInterval = 3600000) {
   let source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8');
 
   function setConstant(name: string, value: number) {
@@ -980,7 +950,7 @@ function copyClient(directory: string, integration: string, maxHandledEvents = 1
   }
 
   setConstant('MAX_HANDLED_EVENTS', maxHandledEvents);
-  setConstant('RESUBSCRIBE_INTERVAL', resubscribeInterval);
+  setConstant('RECONNECT_INTERVAL', reconnectInterval);
 
   const notification = /(async function notification\(.*\) \{\n)[^]*?(\n\}\n)/;
   assert.match(source, notification);

@@ -19,7 +19,7 @@ type PendingRequest = {
 type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
-  resubscribeTimeout?: NodeJS.Timeout;
+  reconnectTimeout?: NodeJS.Timeout;
   eventFailedAt?: number;
 };
 
@@ -47,11 +47,9 @@ const REPLAY_OVERLAP = 600000;
 /* The most events to remember of each type, apart from those that a replay would include */
 const MAX_HANDLED_EVENTS = 1000;
 
-/* Subscribing again restores event types that the server stopped sending while access to them was lost */
-const RESUBSCRIBE_INTERVAL = 3600000;
-
-/* How long no event may arrive before subscribing again */
-const RESUBSCRIBE_QUIET_TIME = 1000;
+/* Reconnecting restores event types that the server stopped sending while access to them was lost. Subscribing */
+/* again on the same connection would not end a replay under way, whose events would then arrive twice. */
+const RECONNECT_INTERVAL = 3600000;
 
 /* Failures of the event that failed last. Each one doubles the wait before the event is replayed. */
 let failures = 0;
@@ -112,7 +110,7 @@ async function connect() {
 
   ws.on('close', function() {
     clearTimeout(ws.heartbeatTimeout);
-    clearTimeout(ws.resubscribeTimeout);
+    clearTimeout(ws.reconnectTimeout);
 
     /* Not set when the connection never opened */
     for (const pendingRequest of Object.values(ws.pendingRequests ?? {})) {
@@ -182,8 +180,12 @@ async function connect() {
   ws.on('open', async function() {
     ws.pendingRequests = {};
 
+    ws.reconnectTimeout = setTimeout(() => {
+      ws.terminate();
+    }, RECONNECT_INTERVAL);
+
     await heartbeat.call(ws);
-    await subscribe.call(ws, true);
+    await subscribe.call(ws);
   });
 }
 
@@ -408,7 +410,7 @@ function eventTypes() {
   return process.env.EVENTS!.split(',').map(x => x.trim()).filter(x => x !== '');
 }
 
-async function subscribe(this: Client, exitOnFailure: boolean) {
+async function subscribe(this: Client) {
   await loadReplays();
 
   /* The connection can close while the client waits */
@@ -433,28 +435,11 @@ async function subscribe(this: Client, exitOnFailure: boolean) {
   }
 
   for (const [from, types] of typesByPosition) {
-    sendSubscription.call(this, types, from, exitOnFailure);
+    sendSubscription.call(this, types, from);
   }
-
-  this.resubscribeTimeout = setTimeout(async () => {
-    let handled;
-
-    /* Not while events keep arriving, as in a long replay. The server would send those later than the */
-    /* position again, and the client can have forgotten them by then. */
-    do {
-      handled = eventQueue;
-      await handled;
-      await sleep(RESUBSCRIBE_QUIET_TIME);
-    } while (handled !== eventQueue);
-
-    await subscribe.call(this, false);
-  }, RESUBSCRIBE_INTERVAL);
 }
 
-/* A failure to subscribe again leaves the subscriptions as they were, so the client goes on without exiting */
-function sendSubscription(this: Client, events: string[], from: string, exitOnFailure: boolean) {
-  const outcome = exitOnFailure ? 'exiting' : 'trying again later';
-
+function sendSubscription(this: Client, events: string[], from: string) {
   const request = {
     jsonrpc: "2.0",
     method: "subscribe",
@@ -473,24 +458,20 @@ function sendSubscription(this: Client, events: string[], from: string, exitOnFa
       delete this.pendingRequests[request.id];
     },
     failure: (error, id) => {
-      console.log(`Subscription request ${id} failed - ${outcome}`);
+      console.log(`Subscription request ${id} failed - exiting`);
       console.log(error);
 
       delete this.pendingRequests[request.id];
 
-      if (exitOnFailure) {
-        process.exit(1);
-      }
+      process.exit(1);
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     timeout: setTimeout(() => {
-      console.log(`Subscription request ${request.id} timed out - ${outcome}`);
+      console.log(`Subscription request ${request.id} timed out - exiting`);
 
       delete this.pendingRequests[request.id];
 
-      if (exitOnFailure) {
-        process.exit(1);
-      }
+      process.exit(1);
     }, 5000)
   };
 

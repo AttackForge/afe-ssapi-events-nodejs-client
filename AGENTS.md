@@ -46,18 +46,17 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 
 - **Subscribe:** on open, the client sends a `subscribe` request with `events` and `from` for each
   different replay position, with the event types that have it. It exits with code 1 if a request fails
-  or gets no response within 5 seconds. While the connection is open, it subscribes again every hour,
-  because the server stops sending an event type when access to it is lost, and does not start again by
-  itself. It first waits until it has handled every event and none has arrived for a second: during a
-  long replay, the server would send events again that the client has forgotten. A failure then is only
-  logged. The server replays each request separately, so events keep their order within a type but not
-  between types with different positions. The type of an event that `notification()` failed to handle is
-  asked for last, because the event can depend on one of another type.
+  or gets no response within 5 seconds. The server replays each request separately, so events keep
+  their order within a type but not between types with different positions. The type of an event that
+  `notification()` failed to handle is asked for last, because the event can depend on one of another type.
 - **Events:** messages with a `method` and no `id` are events, and go to `notification(method, params)`.
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second. After `notification()` throws,
-  the wait doubles with each further failure of the same event, up to 1 minute.
+  the wait doubles with each further failure of the same event, up to 1 minute. The client also closes
+  the connection every hour, because the server stops sending an event type when access to it is lost, and
+  does not start again by itself. Subscribing again on the open connection would not end a replay under
+  way: its events would then arrive again after the client has forgotten them.
 - **Replay:** each event type has a replay position of its own. With one for all, the other types would
   move it on while the server is not sending a type, and what was missed of that type would be lost.
   Events are handled one at a time, in order. The server replays only events later than `from`, and can
