@@ -29,6 +29,8 @@ type Client = WebSocket & {
   endSubscribing: () => void;
   /* Set once every subscribe request is answered */
   answered?: boolean;
+  /* How many events wait to be handled */
+  waitingEvents?: number;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -54,6 +56,12 @@ const REPLAY_OVERLAP = 600000;
 
 /* The most events to remember of each type, apart from those that a replay would include */
 const MAX_HANDLED_EVENTS = 1000;
+
+/* The client stops reading while this many events wait to be handled, or a long replay could use up the memory */
+const MAX_WAITING_EVENTS = 1000;
+
+/* How long the client goes without a heartbeat, which the server sends every 30 seconds, before it connects again */
+const HEARTBEAT_TIMEOUT = 31000;
 
 /* How long connecting can take before the client tries again */
 const CONNECT_TIMEOUT = 30000;
@@ -253,9 +261,15 @@ async function connect() {
 }
 
 function queueEvent(this: Client, method: string, params: EventParams) {
+  this.waitingEvents = (this.waitingEvents ?? 0) + 1;
+  limitWaitingEvents.call(this);
+
   eventQueue = eventQueue.then(async () => {
     /* Integration code that blocks the client would use up the time for the answers still to come */
     await this.subscribed;
+
+    this.waitingEvents!--;
+    limitWaitingEvents.call(this);
 
     /* Read first, because the integration code can change params */
     const time = Date.parse(params?.timestamp ?? '');
@@ -350,6 +364,17 @@ function queueEvent(this: Client, method: string, params: EventParams) {
   });
 }
 
+/* Stops reading while too many events wait. Not before every subscribe request is answered: no event is handled */
+/* until then, and an answer can come after the events. */
+function limitWaitingEvents(this: Client) {
+  if (this.answered && this.waitingEvents! >= MAX_WAITING_EVENTS) {
+    this.pause();
+  }
+  else if (this.isPaused) {
+    this.resume();
+  }
+}
+
 function newReplay(from: string): Replay {
   /* In one format, because the server refuses some of those that can be parsed, and stored lines are split on spaces */
   /* Not past the present time, or events until then would be missed */
@@ -376,8 +401,13 @@ async function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
   this.heartbeatTimeout = setTimeout(() => {
+    /* While paused, the client does not read heartbeats either. The replay has the events not read. */
+    if (this.isPaused) {
+      console.log('Too many events are waiting - reconnecting once they are handled');
+    }
+
     this.terminate();
-  }, 30000 + 1000);
+  }, HEARTBEAT_TIMEOUT);
 }
 
 async function loadReplays() {
