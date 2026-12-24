@@ -201,7 +201,9 @@ events of each type later than its position, and skips those it remembers handli
   the hourly reconnect, while your code was still handling an event. The client reconnects when your code
   finishes.
   * **"Too many events are waiting":** events arrive faster than your code handles them. The client handles the
-  1000 that wait, then reconnects and receives the rest.
+  1000 that wait, then reconnects and receives the rest. In a long replay this can happen many times, and
+  each time an update can arrive before the event that created the record. See
+  [How events are handled](#how-events-are-handled).
 
 ## License
 
