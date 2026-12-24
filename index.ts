@@ -154,13 +154,19 @@ function queueEvent(this: Client, method: string, params: EventParams) {
       return;
     }
 
+    /* Read first, because the integration code can change params */
+    const timestamp = params?.timestamp;
+
+    /* The server replays only events later than the replay position, so move it to before this one */
+    if (replayTimestamp !== undefined && Date.parse(timestamp ?? '') <= Date.parse(replayTimestamp)) {
+      replayTimestamp = new Date(Date.parse(timestamp!) - 1).toISOString();
+      replayTimestampStored = false;
+    }
+
     /* Not stored earlier, because FROM is ignored once a timestamp is stored */
     if (replayTimestamp !== undefined && !replayTimestampStored) {
       await storeReplayTimestamp(replayTimestamp);
     }
-
-    /* Read first, because the integration code can change params */
-    const timestamp = params?.timestamp;
 
     try {
       await notification.call(this, method, params);
