@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node .",
+    "test": "node --test index.test.ts",
     "typecheck": "tsc"
   },
   "author": "Jason De Vincentis (jason@attackforge.com)",

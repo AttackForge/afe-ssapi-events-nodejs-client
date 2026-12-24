@@ -9,13 +9,18 @@ modify. This repository is public: never commit API keys, tenant hostnames or ev
 ```sh
 npm install
 HOSTNAME="<tenant host>" EVENTS="vulnerability-created,vulnerability-updated" X_SSAPI_KEY="<key>" node .
+npm test
 npm run typecheck
 ```
 
-Needs Node 22.18 or later, which runs `index.ts` directly by stripping its types. There are no tests,
-linter or build step. `npm run typecheck` runs `tsc`, which only checks types; checking behaviour
-needs a tenant and an API key, or a local mock WebSocket server using TLS (the client always connects
-with `wss://`).
+Needs Node 22.18 or later, which runs `index.ts` directly by stripping its types. There is no linter
+or build step. `npm run typecheck` runs `tsc`, which only checks types.
+
+`npm test` runs `index.test.ts` with the test runner built into Node. It starts the client as a child
+process against a local mock WebSocket server, so it needs no tenant or API key. It needs `openssl`
+on the path to create a throwaway certificate, because the client always connects with `wss://`. The
+event test relies on `notification()` printing the event. Behaviour the mock does not cover needs a
+tenant and an API key to check.
 
 ## Configuration
 
