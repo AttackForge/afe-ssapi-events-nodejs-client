@@ -402,6 +402,8 @@ async function heartbeat(this: Client) {
 
   this.heartbeatTimeout = setTimeout(() => {
     /* While paused, the client does not read heartbeats either. The replay has the events not read. */
+    /* The server also drops a client that does not answer. It sends a replay without waiting for the client, */
+    /* so staying connected would only move the waiting events to the memory of the server. */
     if (this.isPaused) {
       console.log('Too many events are waiting - reconnecting once they are handled');
     }
