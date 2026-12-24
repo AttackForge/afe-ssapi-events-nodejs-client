@@ -168,6 +168,26 @@ test('reconnects and replays an event that notification() failed to handle', OPT
   assert.deepEqual(output.match(/(?<=handled: ).*/g), [handled, failed, later]);
 });
 
+test('waits for an event that is still being handled before reconnecting', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      console.log('event started');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+  await waitForOutput('event started');
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.terminate();
+  await waitForOutput('Waiting for notification() to finish before reconnecting');
+
+  assert.equal((await reconnected).subscription.params.from, timestamp);
+});
+
 test('replays from the first start when no event has been handled', OPTIONS, async (t) => {
   const { server, signal } = await start(t, { from: undefined });
   const { socket, subscription } = await acceptSubscription(server, signal);

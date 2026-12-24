@@ -79,8 +79,14 @@ async function connect() {
     }
 
     setTimeout(async () => {
+      /* Not printed when the queue is empty, because the await below then ends first */
+      const waiting = setTimeout(() => {
+        console.log('Waiting for notification() to finish before reconnecting');
+      }, 0);
+
       /* Events still being handled decide where the replay starts */
       await eventQueue;
+      clearTimeout(waiting);
       connect();
     }, 1000)
   });
