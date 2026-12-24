@@ -27,6 +27,8 @@ type Client = WebSocket & {
   /* Settles once every subscribe request is answered, or the connection is closed */
   subscribed: Promise<void>;
   endSubscribing: () => void;
+  /* Set once every subscribe request is answered */
+  answered?: boolean;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -63,8 +65,11 @@ const SUBSCRIBE_TIMEOUT = 30000;
 /* request itself is wrong. */
 const TEMPORARY_ERRORS = [-32603, -32000, -32001];
 
-/* Connections in a row that ended because a subscribe request had no answer */
-let unansweredConnections = 0;
+/* Connections in a row that failed, or ended before every subscribe request had an answer */
+let failedConnections = 0;
+
+/* How long to wait after a 401, which the server also answers when it could not read the API key */
+const UNAUTHORIZED_DELAY = 300000;
 
 /* Reconnecting restores event types that the server stopped sending while access to them was lost. Subscribing */
 /* again on the same connection would not end a replay under way, whose events would then arrive twice. */
@@ -138,7 +143,23 @@ async function connect() {
     console.error(error);
   });
 
-  ws.on('close', function() {
+  ws.on('unexpected-response', function(_request, { statusCode }) {
+    console.log(`The server refused the connection with status ${statusCode}`);
+
+    if (statusCode === 403) {
+      console.log('Trying again does not help until the cause is fixed - exiting');
+      process.exit(1);
+    }
+
+    if (statusCode === 401) {
+      console.log(`Check X_SSAPI_KEY - trying again in ${UNAUTHORIZED_DELAY / 1000} s`);
+      ws.retryAt = performance.now() + UNAUTHORIZED_DELAY;
+    }
+
+    ws.terminate();
+  });
+
+  ws.on('close', function(code, reason) {
     clearTimeout(ws.heartbeatTimeout);
     clearTimeout(ws.reconnectTimeout);
     ws.endSubscribing();
@@ -146,6 +167,11 @@ async function connect() {
     /* Not set when the connection never opened */
     for (const pendingRequest of Object.values(ws.pendingRequests ?? {})) {
       clearTimeout(pendingRequest.timeout);
+    }
+
+    if (!ws.answered) {
+      failedConnections++;
+      ws.retryAt = Math.max(ws.retryAt ?? 0, performance.now() + retryDelay(failedConnections));
     }
 
     setTimeout(async () => {
@@ -157,6 +183,12 @@ async function connect() {
       /* Events still being handled decide where the replay starts */
       await eventQueue;
       clearTimeout(waiting);
+
+      if (code === 1008) {
+        console.log(`The server closed the connection: ${reason}`);
+        console.log('Trying again does not help until the cause is fixed - exiting');
+        process.exit(1);
+      }
 
       if (ws.retryAt !== undefined) {
         await sleep(Math.max(ws.retryAt - performance.now(), 0));
@@ -562,16 +594,7 @@ function sendSubscription(this: Client, events: string[], from: string, attempt 
     },
     /* The server answers without waiting for a replay to end, so a long one does not use up this time */
     timeout: setTimeout(() => {
-      /* Another request can have timed out just before this one */
-      if (this.readyState !== WebSocket.OPEN) {
-        return;
-      }
-
-      unansweredConnections++;
-      const delay = retryDelay(unansweredConnections);
-      console.log(`Subscription request ${request.id} timed out - reconnecting in ${delay / 1000} s`);
-
-      this.retryAt = performance.now() + delay;
+      console.log(`Subscription request ${request.id} timed out - reconnecting`);
       this.terminate();
     }, SUBSCRIBE_TIMEOUT)
   };
@@ -583,7 +606,8 @@ function endRequest(this: Client, id: string) {
   delete this.pendingRequests[id];
 
   if (Object.keys(this.pendingRequests).length === 0) {
-    unansweredConnections = 0;
+    this.answered = true;
+    failedConnections = 0;
     this.endSubscribing();
   }
 }

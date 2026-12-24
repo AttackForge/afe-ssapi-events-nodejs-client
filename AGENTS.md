@@ -60,12 +60,16 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
 - **Heartbeat:** the server sends `heartbeat` requests, which the client must answer. After 31
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second, and so does an attempt to connect
-  that takes 30 seconds. After `notification()` throws, the wait doubles with each further failure of the
-  same event, up to 1 minute. The client also closes the connection every hour, because the server stops
-  sending an event type when access to it is lost, and does not start again by itself. Subscribing again
-  on the open connection would not end a replay under way: its events would then arrive again after the
-  client has forgotten them. A user who has lost access to every event is then refused, and the client
-  keeps trying until access returns.
+  that takes 30 seconds. The wait doubles, up to 1 minute, with each connection in a row that fails or
+  ends before every subscribe request is answered. After a `401` it is 5 minutes, because the server also
+  sends that when it could not read the key. After a `403` or close code `1008` the client exits with
+  code 1, once it has handled the events it received: the cause has to be fixed first. After
+  `notification()` throws, the wait doubles with each further failure of the same event, up to 1 minute.
+  The client also closes the connection every hour, because the server stops sending an event type when
+  access to it is lost, and does not start again by itself. Subscribing again on the open connection
+  would not end a replay under way: its events would then arrive again after the client has forgotten
+  them. A user who has lost access to every event is then refused, and the client keeps trying until
+  access returns.
 - **Replay:** each event type has a replay position of its own. With one for all, the other types would
   move it on while the server is not sending a type, and what was missed of that type would be lost.
   Events are handled one at a time, in order. The server replays only events later than `from`, and can

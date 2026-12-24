@@ -190,8 +190,13 @@ events of each type later than its position, and skips those it remembers handli
   * **The client exits with "The request is wrong":** the server refused the subscription for a reason that
   trying again does not change. Check the error printed before it, and the values of `EVENTS` and `FROM`. The
   client does not restart itself after it exits.
-  * **The client keeps printing connection errors:** it tries again 1 second after each failure. Check
-  `HOSTNAME`, `PORT`, your API key and your network access to the tenant.
+  * **The client exits with "Trying again does not help":** the server refused the connection with status 403,
+  or closed it because your API key or the AttackForge licence is no longer valid. Fix the cause, then start the
+  client again.
+  * **"Check X_SSAPI_KEY":** the server refused the connection with status 401, because the API key is wrong or
+  the server could not read it. The client tries again every 5 minutes.
+  * **The client keeps printing connection errors:** it tries again after 1 second, and waits twice as long after
+  each further failure, up to 1 minute. Check `HOSTNAME`, `PORT` and your network access to the tenant.
   * **"Waiting for notification() to finish before reconnecting":** the connection dropped, or was closed for
   the hourly reconnect, while your code was still handling an event. The client reconnects when your code
   finishes.
