@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test, type TestContext } from 'node:test';
+import { WebSocketServer, type WebSocket } from 'ws';
+
+/* Runs index.ts as a child process against a local mock of the Events API */
+
+const API_KEY = 'test-key';
+const FROM = '2026-01-01T00:00:00.000Z';
+const OPTIONS = { timeout: 15000 };
+
+let certificates: string;
+let certificate: string;
+let key: string;
+
+/* The client always connects using TLS, so create a throwaway certificate for it to trust */
+before(() => {
+  certificates = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-cert-'));
+  certificate = path.join(certificates, 'cert.pem');
+  key = path.join(certificates, 'key.pem');
+
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+    '-keyout', key, '-out', certificate
+  ], { stdio: 'pipe' });
+});
+
+after(() => {
+  fs.rmSync(certificates, { recursive: true, force: true });
+});
+
+test('sends the API key and subscribes to the events', OPTIONS, async (t) => {
+  const { server, waitForOutput } = await start(t);
+  const { request, subscription } = await acceptSubscription(t, server);
+
+  assert.equal(request.url, '/api/ss/events');
+  assert.equal(request.headers['x-ssapi-key'], API_KEY);
+
+  assert.equal(subscription.jsonrpc, '2.0');
+  assert.equal(subscription.method, 'subscribe');
+  assert.deepEqual(subscription.params, {
+    events: ['vulnerability-created', 'vulnerability-updated'],
+    from: FROM
+  });
+
+  await waitForOutput('Subscribed to the following events:');
+});
+
+test('answers a heartbeat', OPTIONS, async (t) => {
+  const { server } = await start(t);
+  const { socket } = await acceptSubscription(t, server);
+
+  const reply = nextMessage(t, socket);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', id: 'heartbeat-1' }));
+  const { jsonrpc, id, result } = await reply;
+
+  assert.equal(jsonrpc, '2.0');
+  assert.equal(id, 'heartbeat-1');
+  assert.equal(new Date(result).toISOString(), result);
+});
+
+/* Relies on notification() printing the event */
+test('delivers an event to notification()', OPTIONS, async (t) => {
+  const { server, waitForOutput } = await start(t);
+  const { socket } = await acceptSubscription(t, server);
+
+  const params = { timestamp: '2026-01-02T03:04:05.678Z', vulnerability: { id: 'example' } };
+  sendEvent(socket, params);
+
+  await waitForOutput('method: vulnerability-created\n');
+  await waitForOutput(JSON.stringify(params, null, '  '));
+});
+
+test('reconnects and replays from the last event', OPTIONS, async (t) => {
+  const { server, directory } = await start(t);
+  const { socket } = await acceptSubscription(t, server);
+
+  const timestamp = '2026-01-02T03:04:05.678Z';
+  sendEvent(socket, { timestamp });
+
+  const reconnected = acceptSubscription(t, server);
+  socket.close();
+  const { subscription } = await reconnected;
+
+  assert.equal(subscription.params.from, timestamp);
+  assert.equal(fs.readFileSync(path.join(directory, '.replay_timestamp'), 'utf8'), timestamp);
+});
+
+/* Starts the mock server and a client connected to it. Both are stopped when the test ends. */
+async function start(t: TestContext) {
+  /* The client stores .replay_timestamp in its working directory */
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ssapi-events-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const https = createServer({ cert: fs.readFileSync(certificate), key: fs.readFileSync(key) });
+  const server = new WebSocketServer({ server: https });
+  t.after(() => {
+    server.clients.forEach(socket => socket.terminate());
+    https.close();
+  });
+
+  https.listen(0, 'localhost');
+  await once(https, 'listening');
+
+  const client = spawn(process.execPath, [path.join(import.meta.dirname, 'index.ts')], {
+    cwd: directory,
+    env: {
+      ...process.env,
+      NODE_EXTRA_CA_CERTS: certificate,
+      HOSTNAME: 'localhost',
+      PORT: String((https.address() as AddressInfo).port),
+      EVENTS: 'vulnerability-created, vulnerability-updated',
+      X_SSAPI_KEY: API_KEY,
+      FROM
+    },
+    stdio: ['ignore', 'pipe', 'inherit']
+  });
+  const exited = once(client, 'exit');
+  t.after(async () => {
+    client.kill();
+    await exited;
+  });
+
+  let output = '';
+  client.stdout.setEncoding('utf8').on('data', (data) => {
+    output += data;
+  });
+
+  async function waitForOutput(text: string) {
+    while (!output.includes(text)) {
+      await once(client.stdout, 'data', { signal: t.signal });
+    }
+  }
+
+  return { server, directory, waitForOutput };
+}
+
+/* Waits for a client to connect and subscribe, and confirms the subscription */
+async function acceptSubscription(t: TestContext, server: WebSocketServer) {
+  const [socket, request] = await once(server, 'connection', { signal: t.signal });
+  const subscription = await nextMessage(t, socket);
+
+  socket.send(JSON.stringify({
+    jsonrpc: '2.0',
+    result: subscription.params.events,
+    id: subscription.id
+  }));
+
+  return { socket: socket as WebSocket, request, subscription };
+}
+
+async function nextMessage(t: TestContext, socket: WebSocket) {
+  const [data] = await once(socket, 'message', { signal: t.signal });
+  return JSON.parse(data.toString());
+}
+
+function sendEvent(socket: WebSocket, params: object) {
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'vulnerability-created', params }));
+}
