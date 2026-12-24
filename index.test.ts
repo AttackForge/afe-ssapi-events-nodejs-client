@@ -198,6 +198,23 @@ test('replays from the first start when no event has been handled', OPTIONS, asy
   assert.equal((await reconnected).subscription.params.from, subscription.params.from);
 });
 
+test('replays from the last handled event when its timestamp cannot be stored', OPTIONS, async (t) => {
+  const { server, signal, directory, waitForOutput } = await start(t);
+  const { socket } = await acceptSubscription(server, signal);
+
+  /* A directory in place of the file cannot be opened for writing */
+  fs.mkdirSync(path.join(directory, '.replay_timestamp'));
+
+  const timestamp = '2026-01-02T00:00:00.001Z';
+  sendEvent(socket, { timestamp });
+  await waitForOutput(timestamp);
+
+  const reconnected = acceptSubscription(server, signal);
+  socket.close();
+
+  assert.equal((await reconnected).subscription.params.from, timestamp);
+});
+
 /* FROM is used only while no timestamp is stored, so a start that gets no event must not store one */
 test('stores the time of the first start only when an event arrives', OPTIONS, async (t) => {
   const { server, signal, directory, waitForOutput } = await start(t, {

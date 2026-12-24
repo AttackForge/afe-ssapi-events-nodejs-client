@@ -37,7 +37,7 @@ All configuration is through environment variables:
 | `EVENTS` | yes | Comma-separated event types to subscribe to |
 | `X_SSAPI_KEY` | yes | API key, sent as the `X-SSAPI-KEY` header |
 | `PORT` | no | Defaults to 443 |
-| `FROM` | no | ISO 8601 timestamp to replay events from. Used only when `.replay_timestamp` cannot be opened. |
+| `FROM` | no | ISO 8601 timestamp to replay events from. Used only when `.replay_timestamp` cannot be opened as the client starts. |
 
 ## How it works
 
@@ -51,9 +51,10 @@ JSON-RPC 2.0 over a WebSocket to `/api/ss/events`:
   seconds without one, the client terminates the connection.
 - **Reconnect:** any close triggers a new connection after 1 second.
 - **Replay:** events are handled one at a time, in order. Once `notification()` has succeeded, the
-  event's `params.timestamp` is written to `.replay_timestamp` in the working directory, and is sent
-  as `from` on the next subscribe. With no stored timestamp and no `FROM`, the time of the first
-  subscribe is used, and is stored when the first event arrives. If `notification()` throws, the client drops the connection and reconnects,
+  event's `params.timestamp` is sent as `from` on the next subscribe. It is also written to
+  `.replay_timestamp` in the working directory, which is read only when the client starts. With no
+  stored timestamp and no `FROM`, the time of the first subscribe is used, and is stored when the
+  first event arrives. If `notification()` throws, the client drops the connection and reconnects,
   so the event is replayed until it succeeds.
 
 ## Conventions
