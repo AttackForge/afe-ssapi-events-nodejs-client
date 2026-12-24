@@ -370,6 +370,28 @@ test('waits longer after each failure in a row', OPTIONS, async (t) => {
   assert.ok(await failEvent() < 3500);
 });
 
+test('waits after a failure when the connection dropped before it', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    integration: `
+      console.log('event started');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      throw new Error('Integration failed');
+    `
+  });
+  const { socket } = await acceptSubscription(server, signal);
+
+  sendEvent(socket, { timestamp: '2026-01-02T00:00:00.001Z' });
+  await waitForOutput('event started');
+
+  const started = performance.now();
+  const reconnected = acceptSubscription(server, signal);
+  socket.terminate();
+  await reconnected;
+
+  /* 2 seconds until the event fails and 1 second after it */
+  assert.ok(performance.now() - started >= 2800);
+});
+
 /* The first replay position is the time of the client, whose clock can be ahead of the server's */
 test('replays a failed event that is earlier than the first start', OPTIONS, async (t) => {
   const { server, signal, directory } = await start(t, {

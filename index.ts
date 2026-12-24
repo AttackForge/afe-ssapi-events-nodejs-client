@@ -19,7 +19,7 @@ type PendingRequest = {
 type Client = WebSocket & {
   pendingRequests: Record<string, PendingRequest>;
   heartbeatTimeout?: NodeJS.Timeout;
-  eventFailed?: boolean;
+  eventFailedAt?: number;
 };
 
 /* Events are handled one at a time, in the order they arrive */
@@ -104,9 +104,8 @@ async function connect() {
       await eventQueue;
       clearTimeout(waiting);
 
-      /* RECONNECT_DELAY has already passed */
-      if (ws.eventFailed) {
-        await sleep(retryDelay() - RECONNECT_DELAY);
+      if (ws.eventFailedAt !== undefined) {
+        await sleep(Math.max(ws.eventFailedAt + retryDelay() - performance.now(), 0));
       }
 
       connect();
@@ -185,7 +184,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
     }
 
     /* An earlier event failed, so this one is replayed after it */
-    if (this.eventFailed) {
+    if (this.eventFailedAt !== undefined) {
       return;
     }
 
@@ -199,7 +198,7 @@ function queueEvent(this: Client, method: string, params: EventParams) {
         console.error(`error handling event - reconnecting in ${retryDelay() / 1000} s to replay it`);
         console.error(err);
 
-        this.eventFailed = true;
+        this.eventFailedAt = performance.now();
         this.terminate();
         return;
       }
