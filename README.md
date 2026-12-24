@@ -129,9 +129,10 @@ Your code will replace the following section within this file:
 
   * Events are handled one at a time, in the order they arrive. After a reconnect or restart, the missed
   events of one type arrive before those of another, so an update can arrive before the event that created
-  the record. Throw an error for such an update: when it fails a second time, the client asks for the events
-  of its type last each time it reconnects, until the update succeeds. The other event then normally arrives
-  first. If the same event keeps failing, catch the error to skip it.
+  the record. Throw an error for such an update: from its second failure on, the client asks for the events
+  of another type first each time it reconnects, until the update succeeds. With several event types, it can
+  take a few more failures until the event that created the record arrives first. If the same event keeps
+  failing, catch the error to skip it.
   * An event counts as handled when `notification()` finishes without an error, so use `await` for any
   asynchronous work in it.
   * If your code throws an error, the client reconnects and receives that event again. Later events wait

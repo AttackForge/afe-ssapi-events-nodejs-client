@@ -492,27 +492,31 @@ async function subscribe(this: Client) {
   /* One request for each replay position, with every event type that has it. The server accepts a request */
   /* when the user has access to any event type, even one that is not in it, and leaves the types without */
   /* access out of the result. So losing access to one type does not make its request fail. */
+  /* The server sends the events of one request in the order of their timestamps, so an event comes after the */
+  /* one it depends on, unless its record changed while the server was still building the first event. */
   const typesByPosition = new Map<string, string[]>();
   const wanted = eventTypes();
 
-  /* An event that keeps failing can depend on one of another type, so its type goes last until it succeeds. */
+  /* An event that keeps failing can depend on one of another type, so its type gets a request of its own. */
   /* Not after one failure, which can be temporary: events that depend on the failed one would then go first. */
-  const failing = [...failures.values()].filter(({ count }) => count > 1).map(({ type }) => type);
-  const ordered = [...replays].sort(([a], [b]) => failing.lastIndexOf(a) - failing.lastIndexOf(b));
+  const failing = [...failures.values()].filter(({ type, count }) => count > 1 && wanted.includes(type)).at(-1);
 
-  /* Each position is at the place of the last type that has it. The server sends the replay of the first */
-  /* request first, so that of the type that failed last comes at the end. */
-  /* It sends the events of one request in the order of their timestamps, so an event comes after the one it */
-  /* depends on, unless its record changed while the server was still building the first event. */
-  for (const [type, { from }] of ordered) {
-    if (wanted.includes(type)) {
-      const types = [...typesByPosition.get(from) ?? [], type];
-      typesByPosition.delete(from);
-      typesByPosition.set(from, types);
+  for (const [type, { from }] of replays) {
+    if (wanted.includes(type) && type !== failing?.type) {
+      typesByPosition.set(from, [...typesByPosition.get(from) ?? [], type]);
     }
   }
 
-  for (const [from, types] of typesByPosition) {
+  let requests = [...typesByPosition];
+
+  if (failing !== undefined) {
+    /* The server sends the replay of the first request by itself, and merges those of the others in the order */
+    /* of their timestamps. So each of the other requests goes first in turn, one after each failure. */
+    const first = (failing.count - 2) % Math.max(requests.length, 1);
+    requests = [...requests.slice(first), ...requests.slice(0, first), [replays.get(failing.type)!.from, [failing.type]]];
+  }
+
+  for (const [from, types] of requests) {
     sendSubscription.call(this, types, from);
   }
 }

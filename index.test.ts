@@ -814,6 +814,37 @@ test('asks last for the event type that failed twice, until it succeeds', OPTION
   ]);
 });
 
+/* The server sends the replay of the first request by itself, and merges those of the others by timestamp */
+test('asks first for each of the other event types in turn while an event keeps failing', OPTIONS, async (t) => {
+  const { server, signal } = await start(t, {
+    events: 'project-updated, vulnerability-created, vulnerability-updated',
+    stored: '2026-01-01T00:00:00.000Z project-updated\n'
+      + storedPositions('2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z'),
+    integration: `throw new Error('The vulnerability does not exist');`
+  });
+  const requested: string[][][] = [];
+  let reconnected = acceptSubscription(server, signal);
+
+  for (const count of [2, 2, 3, 3]) {
+    const { socket, subscriptions } = await reconnected;
+    const requests = await waitForSubscriptions(socket, subscriptions, count, signal);
+    requested.push(requests.map(({ events }) => events));
+
+    reconnected = acceptSubscription(server, signal);
+    /* Not awaited after the last one, when the test ends */
+    reconnected.catch(() => {});
+    sendEvent(socket, { timestamp: '2026-01-03T00:00:00.000Z' }, 'vulnerability-updated');
+  }
+
+  const together = [['project-updated'], ['vulnerability-created', 'vulnerability-updated']];
+  assert.deepEqual(requested, [
+    together,
+    together,
+    [['project-updated'], ['vulnerability-created'], ['vulnerability-updated']],
+    [['vulnerability-created'], ['project-updated'], ['vulnerability-updated']]
+  ]);
+});
+
 /* A replayed event has other fields when the access of the user to them changed */
 test('does not ask last for an event type whose failed event was replayed with other fields', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t, {
