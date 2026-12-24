@@ -401,7 +401,8 @@ async function heartbeat(this: Client) {
   clearTimeout(this.heartbeatTimeout);
 
   this.heartbeatTimeout = setTimeout(() => {
-    /* While paused, the client does not read heartbeats either. The replay has the events not read. */
+    /* While paused, the client does not read heartbeats either. The replay has the events not read, */
+    /* because the server gives every event a timestamp. */
     /* The server also drops a client that does not answer. It sends a replay without waiting for the client, */
     /* so staying connected would only move the waiting events to the memory of the server. */
     if (this.isPaused) {
