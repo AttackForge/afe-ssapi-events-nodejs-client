@@ -567,6 +567,36 @@ test('receives the events it did not read when it reads no heartbeat in time', O
   assert.deepEqual(output.match(/(?<=handled: ).*/g), events.map(({ name }) => name));
 });
 
+/* The server did answer the second request, but the client had stopped reading */
+test('says that too many events wait when it does not read the answer to a subscription', OPTIONS, async (t) => {
+  const { server, signal, waitForOutput } = await start(t, {
+    stored: '2026-01-02T00:00:00.000Z vulnerability-created\n2026-01-03T00:00:00.000Z vulnerability-updated',
+    maxWaitingEvents: 3,
+    subscribeTimeout: 1000,
+    integration: WAIT_FOR_RELEASE
+  });
+  const [socket] = await once(server, 'connection', { signal });
+  let refused = false;
+
+  socket.on('message', (data: Buffer) => {
+    const { id, params } = JSON.parse(data.toString());
+
+    if (params.events.includes('vulnerability-updated') && !refused) {
+      refused = true;
+      socket.send(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id }));
+    }
+    else {
+      socket.send(JSON.stringify({ jsonrpc: '2.0', result: params.events, id }));
+    }
+  });
+
+  ['1', '2', '3', '4', '5', '6'].forEach(name => sendEvent(socket, { timestamp: `2026-01-04T00:00:0${name}.000Z`, name }));
+  await once(socket, 'close', { signal });
+  const output = await waitForOutput('Too many events are waiting');
+
+  assert.doesNotMatch(output, /timed out/);
+});
+
 /* The connection stays open, so nothing else would show that there is no subscription */
 test('subscribes again on the same connection when it is refused, waiting longer each time', OPTIONS, async (t) => {
   const { server, signal, waitForOutput } = await start(t);
