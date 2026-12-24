@@ -302,6 +302,7 @@ async function loadReplays() {
   const missing = eventTypes().filter(type => !replays.has(type));
 
   if (missing.length > 0) {
+    /* The server refuses a FROM that is not a valid time with a time zone, and the client then exits */
     const start = process.env.FROM || new Date().toISOString();
 
     if (process.env.FROM) {
